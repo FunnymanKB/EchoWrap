@@ -173,6 +173,8 @@ object BackupManager {
         val cleanAlbum = cleanField(ev.album, MAX_TEXT_LEN)
         val cleanPackage = cleanField(ev.sourcePackage, MAX_PACKAGE_LEN)
             .filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+            .replace(Regex("\\.{2,}"), ".")
+            .trim('.')
             .ifEmpty { "unknown" }
 
         if (ev.startedAtMs <= 0L || ev.startedAtMs > nowMs + FUTURE_TOLERANCE_MS) {

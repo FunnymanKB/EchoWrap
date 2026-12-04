@@ -43,6 +43,6 @@ class BackupManagerTest {
         assertEquals("Unknown Artist", clean?.artist)
         assertEquals(180_000L, clean?.listenedMs)
         assertEquals(PlayStatus.COUNTED, clean?.status)
-        assertEquals("com.evilpkg", clean?.sourcePackage)
+        assertEquals("com.evil.pkg", clean?.sourcePackage)
     }
 }
