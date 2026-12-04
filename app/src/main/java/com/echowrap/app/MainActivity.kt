@@ -1,5 +1,7 @@
 package com.echowrap.app
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,11 +10,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -37,6 +41,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.echowrap.app.ui.MainViewModel
 import com.echowrap.app.ui.screens.HomeScreen
+import com.echowrap.app.ui.screens.LibraryScreen
+import com.echowrap.app.ui.screens.MiniPlayerBar
+import com.echowrap.app.ui.screens.NowPlayingSheet
 import com.echowrap.app.ui.screens.SettingsScreen
 import com.echowrap.app.ui.screens.WrappedScreen
 import com.echowrap.app.ui.screens.WrappedStoryOverlay
@@ -44,7 +51,8 @@ import com.echowrap.app.ui.theme.EchoColors
 import com.echowrap.app.ui.theme.EchoWrapTheme
 
 private enum class BottomTab(val label: String, val icon: ImageVector) {
-    HOME("Activity", Icons.Rounded.Home),
+    LIBRARY("Library", Icons.Rounded.LibraryMusic),
+    ACTIVITY("Activity", Icons.Rounded.History),
     WRAPPED("Wrapped", Icons.Rounded.AutoAwesome),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
@@ -74,6 +82,10 @@ private fun EchoWrapRoot(
     onLaunchIntent: (android.content.Intent) -> Unit
 ) {
     val nowPlaying by viewModel.nowPlaying.collectAsStateWithLifecycle()
+    val builtInPlayerState by viewModel.builtInPlayerState.collectAsStateWithLifecycle()
+    val localSongs by viewModel.localSongs.collectAsStateWithLifecycle()
+    val hasAudioPermission by viewModel.hasAudioPermission.collectAsStateWithLifecycle()
+    val isScanningSongs by viewModel.isScanningSongs.collectAsStateWithLifecycle()
     val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
     val todaySummary by viewModel.todaySummary.collectAsStateWithLifecycle()
     val config by viewModel.config.collectAsStateWithLifecycle()
@@ -84,8 +96,9 @@ private fun EchoWrapRoot(
     val installedMusicPackages by viewModel.installedMusicPackages.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
-    var currentTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
+    var currentTab by rememberSaveable { mutableStateOf(BottomTab.LIBRARY) }
     var showStoryOverlay by rememberSaveable { mutableStateOf(false) }
+    var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -93,6 +106,7 @@ private fun EchoWrapRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshSystemStatus()
+                viewModel.refreshAudioLibrary()
                 viewModel.loadWrapped()
             }
         }
@@ -106,6 +120,12 @@ private fun EchoWrapRoot(
         val msg = statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.consumeStatusMessage()
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshAudioLibrary()
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -125,26 +145,61 @@ private fun EchoWrapRoot(
             containerColor = EchoColors.BgDark,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                NavigationBar(containerColor = EchoColors.SurfaceCard) {
-                    BottomTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentTab == tab,
-                            onClick = {
-                                currentTab = tab
-                                if (tab == BottomTab.WRAPPED) {
-                                    viewModel.loadWrapped()
-                                }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
+                Column {
+                    if (builtInPlayerState.songId != null) {
+                        MiniPlayerBar(
+                            playerState = builtInPlayerState,
+                            readPositionMs = viewModel::currentBuiltInPositionMs,
+                            onTogglePlayPause = viewModel::toggleBuiltInPlayPause,
+                            onNext = viewModel::skipBuiltInNext,
+                            onOpenNowPlaying = { showNowPlaying = true }
                         )
+                    }
+                    NavigationBar(containerColor = EchoColors.SurfaceCard) {
+                        BottomTab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentTab == tab,
+                                onClick = {
+                                    currentTab = tab
+                                    if (tab == BottomTab.WRAPPED) {
+                                        viewModel.loadWrapped()
+                                    }
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) }
+                            )
+                        }
                     }
                 }
             }
         ) { innerPadding ->
             Box(modifier = Modifier.padding(innerPadding)) {
                 when (currentTab) {
-                    BottomTab.HOME -> HomeScreen(
+                    BottomTab.LIBRARY -> LibraryScreen(
+                        songs = localSongs,
+                        hasAudioPermission = hasAudioPermission,
+                        isScanning = isScanningSongs,
+                        playerState = builtInPlayerState,
+                        onRequestAudioPermission = {
+                            val perms = buildList {
+                                add(viewModel.requiredAudioPermission())
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }.toTypedArray()
+                            audioPermissionLauncher.launch(perms)
+                        },
+                        onRefreshLibrary = viewModel::refreshAudioLibrary,
+                        onPlaySong = { list, idx ->
+                            viewModel.playSongs(list, idx, shuffle = false)
+                        },
+                        onShuffleAll = { list ->
+                            val startIdx = if (list.isNotEmpty()) (list.indices).random() else 0
+                            viewModel.playSongs(list, startIdx, shuffle = true)
+                        }
+                    )
+
+                    BottomTab.ACTIVITY -> HomeScreen(
                         nowPlaying = nowPlaying,
                         recentPlays = recentPlays,
                         todaySummary = todaySummary,
@@ -192,6 +247,20 @@ private fun EchoWrapRoot(
                     )
                 }
             }
+        }
+
+        if (showNowPlaying && builtInPlayerState.songId != null) {
+            NowPlayingSheet(
+                playerState = builtInPlayerState,
+                readPositionMs = viewModel::currentBuiltInPositionMs,
+                onDismiss = { showNowPlaying = false },
+                onSeekTo = viewModel::seekBuiltInTo,
+                onTogglePlayPause = viewModel::toggleBuiltInPlayPause,
+                onPrevious = viewModel::skipBuiltInPrevious,
+                onNext = viewModel::skipBuiltInNext,
+                onToggleShuffle = viewModel::toggleBuiltInShuffle,
+                onCycleRepeat = viewModel::cycleBuiltInRepeat
+            )
         }
 
         val report = wrappedReport

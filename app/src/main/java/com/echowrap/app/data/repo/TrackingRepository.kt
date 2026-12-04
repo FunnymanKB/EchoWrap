@@ -69,6 +69,76 @@ class TrackingRepository(
         trackDao.updateArtPath(key, artPath)
     }
 
+    suspend fun insertBuiltInPlay(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        artPath: String?,
+        startedAtMs: Long,
+        listenedMs: Long,
+        status: PlayStatus
+    ): Long? {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return null
+        val cleanArtist = artist.trim().ifEmpty { "Unknown Artist" }
+        val cleanAlbum = album.trim()
+        val key = buildTrackKey(cleanArtist, cleanTitle)
+        val safeListenedMs = if (durationMs > 0L) min(listenedMs, durationMs) else listenedMs
+
+        return db.withTransaction {
+            val existing = trackDao.getByKey(key)
+            val trackId = if (existing != null) {
+                trackDao.enrichMetadata(
+                    id = existing.id,
+                    album = cleanAlbum,
+                    durationMs = durationMs,
+                    artPath = artPath
+                )
+                existing.id
+            } else {
+                val insertedId = trackDao.insertIgnore(
+                    TrackEntity(
+                        trackKey = key,
+                        title = cleanTitle,
+                        artist = cleanArtist,
+                        album = cleanAlbum,
+                        durationMs = durationMs,
+                        artPath = artPath,
+                        firstHeardAt = startedAtMs
+                    )
+                )
+                if (insertedId > 0L) insertedId else trackDao.getByKey(key)?.id ?: return@withTransaction null
+            }
+
+            playEventDao.insert(
+                PlayEventEntity(
+                    trackId = trackId,
+                    startedAtMs = startedAtMs,
+                    listenedMs = safeListenedMs,
+                    trackDurationMs = durationMs,
+                    status = status,
+                    sourcePackage = context.packageName
+                )
+            )
+        }
+    }
+
+    suspend fun updateBuiltInPlayProgress(
+        eventId: Long,
+        listenedMs: Long,
+        durationMs: Long,
+        status: PlayStatus
+    ) {
+        val safeListenedMs = if (durationMs > 0L) min(listenedMs, durationMs) else listenedMs
+        playEventDao.updateEventProgress(
+            id = eventId,
+            listenedMs = safeListenedMs,
+            trackDurationMs = durationMs,
+            status = status
+        )
+    }
+
     suspend fun recordPlay(
         title: String,
         artist: String,

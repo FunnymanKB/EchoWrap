@@ -17,6 +17,8 @@ import com.echowrap.app.data.db.RangeSummaryRow
 import com.echowrap.app.data.db.RecentPlayRow
 import com.echowrap.app.data.prefs.TrackerConfig
 import com.echowrap.app.data.repo.NowPlayingSnapshot
+import com.echowrap.app.player.BuiltInPlayerState
+import com.echowrap.app.player.LocalSong
 import com.echowrap.app.util.WrappedCardExporter
 import com.echowrap.app.wrapped.WrappedPeriod
 import com.echowrap.app.wrapped.WrappedReport
@@ -51,8 +53,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = app.preferences
     private val repo = app.repository
     private val wrappedEngine = app.wrappedEngine
+    private val localMusicRepo = app.localMusicRepository
+    private val playerManager = app.playerManager
 
     val nowPlaying: StateFlow<NowPlayingSnapshot?> = repo.nowPlaying
+    val builtInPlayerState: StateFlow<BuiltInPlayerState> = playerManager.playerState
 
     val recentPlays: StateFlow<List<RecentPlayRow>> = repo.observeRecentPlays(80)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -91,14 +96,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _localSongs = MutableStateFlow<List<LocalSong>>(emptyList())
+    val localSongs: StateFlow<List<LocalSong>> = _localSongs.asStateFlow()
+
+    private val _hasAudioPermission = MutableStateFlow(localMusicRepo.hasAudioPermission())
+    val hasAudioPermission: StateFlow<Boolean> = _hasAudioPermission.asStateFlow()
+
+    private val _isScanningSongs = MutableStateFlow(false)
+    val isScanningSongs: StateFlow<Boolean> = _isScanningSongs.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repo.migrateLegacyArtIfNeeded()
         }
+        playerManager.connect()
         refreshSystemStatus()
+        refreshAudioLibrary()
         discoverInstalledMusicApps()
         loadWrapped(WrappedPeriod.THIS_YEAR)
     }
+
+    fun requiredAudioPermission(): String = localMusicRepo.requiredAudioPermission()
+
+    fun refreshAudioLibrary() {
+        val granted = localMusicRepo.hasAudioPermission()
+        _hasAudioPermission.value = granted
+        if (!granted) return
+        viewModelScope.launch {
+            _isScanningSongs.value = true
+            try {
+                _localSongs.value = localMusicRepo.scanSongs()
+            } finally {
+                _isScanningSongs.value = false
+            }
+        }
+    }
+
+    fun playSongs(songs: List<LocalSong>, startIndex: Int, shuffle: Boolean = false) {
+        playerManager.playQueue(songs, startIndex, shuffle)
+    }
+
+    fun toggleBuiltInPlayPause() = playerManager.togglePlayPause()
+    fun seekBuiltInTo(positionMs: Long) = playerManager.seekTo(positionMs)
+    fun skipBuiltInNext() = playerManager.skipNext()
+    fun skipBuiltInPrevious() = playerManager.skipPrevious()
+    fun toggleBuiltInShuffle() = playerManager.toggleShuffle()
+    fun cycleBuiltInRepeat() = playerManager.cycleRepeatMode()
+    fun currentBuiltInPositionMs(): Long = playerManager.currentPositionMs()
 
     fun refreshSystemStatus() {
         val ctx = getApplication<Application>()

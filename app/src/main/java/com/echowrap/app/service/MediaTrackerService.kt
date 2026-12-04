@@ -189,6 +189,9 @@ class MediaTrackerService : NotificationListenerService() {
 
     private fun handleControllerEvent(controller: MediaController) {
         val pkg = controller.packageName ?: return
+        if (pkg == applicationContext.packageName) {
+            return
+        }
         val app = application as EchoWrapApp
         val cfg = currentConfig
 
