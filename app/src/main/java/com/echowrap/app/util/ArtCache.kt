@@ -10,25 +10,63 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Caches downscaled album artwork once per (artist + album/title) key so SQLite stays tiny
- * and repeated plays never re-encode or duplicate image bytes.
+ * Caches downscaled album artwork once per track/album key and provides fast
+ * pixel signatures to reject stale bitmaps carried over during track switches.
  */
 object ArtCache {
     private const val MAX_DIMENSION_PX = 512
+    private const val CACHE_DIR_NAME = "art_cache_v2"
+    private val GENERIC_ALBUMS = setOf("", "unknown", "unknown album", "single")
 
-    fun saveArtIfAbsent(
+    fun migrateLegacyCacheIfNeeded(context: Context): Boolean {
+        val legacyDir = File(context.filesDir, "art_cache")
+        if (legacyDir.exists()) {
+            legacyDir.deleteRecursively()
+            return true
+        }
+        return false
+    }
+
+    fun computeSignature(bitmap: Bitmap?): Long? {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return null
+        }
+        val sample = Bitmap.createScaledBitmap(bitmap, 16, 16, false)
+        return try {
+            val pixels = IntArray(256)
+            sample.getPixels(pixels, 0, 16, 0, 0, 16, 16)
+            var hash = -3750763034362895579L // FNV-1a 64-bit offset
+            for (px in pixels) {
+                hash = hash xor px.toLong()
+                hash *= 1099511628211L
+            }
+            hash
+        } finally {
+            if (sample !== bitmap) {
+                sample.recycle()
+            }
+        }
+    }
+
+    fun saveArt(
         context: Context,
         artist: String,
         album: String,
         title: String,
-        bitmap: Bitmap?
+        bitmap: Bitmap?,
+        overwrite: Boolean = false
     ): String? {
         if (bitmap == null || bitmap.isRecycled) return null
-        val keySource = if (album.isNotBlank()) "$artist|$album" else "$artist|$title"
-        val hash = sha256Short(keySource.lowercase().trim())
-        val dir = File(context.filesDir, "art_cache").apply { if (!exists()) mkdirs() }
+        val normAlbum = album.trim().lowercase()
+        val keySource = if (normAlbum !in GENERIC_ALBUMS) {
+            "${artist.trim().lowercase()}|$normAlbum"
+        } else {
+            "${artist.trim().lowercase()}|title|${title.trim().lowercase()}"
+        }
+        val hash = sha256Short(keySource)
+        val dir = File(context.filesDir, CACHE_DIR_NAME).apply { if (!exists()) mkdirs() }
         val target = File(dir, "$hash.webp")
-        if (target.exists() && target.length() > 0L) {
+        if (!overwrite && target.exists() && target.length() > 0L) {
             return target.absolutePath
         }
 

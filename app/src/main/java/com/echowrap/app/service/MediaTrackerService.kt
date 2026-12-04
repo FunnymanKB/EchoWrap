@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
@@ -11,6 +12,8 @@ import android.service.notification.NotificationListenerService
 import com.echowrap.app.EchoWrapApp
 import com.echowrap.app.data.prefs.TrackerConfig
 import com.echowrap.app.data.repo.NowPlayingSnapshot
+import com.echowrap.app.data.repo.TrackingRepository
+import com.echowrap.app.util.ArtCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,8 +39,14 @@ class MediaTrackerService : NotificationListenerService() {
     private var currentConfig = TrackerConfig()
 
     private var sessionManager: MediaSessionManager? = null
-    private val registeredCallbacks = mutableMapOf<MediaController, MediaController.Callback>()
+    private val registeredCallbacks =
+        mutableMapOf<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
     private var activeControllerPackage: String? = null
+
+    private var lastMetaKey: String? = null
+    private var lastMetaAlbum: String? = null
+    private var lastArtSignature: Long? = null
+    private var rejectedCarryOverSig: Long? = null
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -47,6 +56,9 @@ class MediaTrackerService : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as EchoWrapApp
+        scope.launch {
+            app.repository.migrateLegacyArtIfNeeded()
+        }
         scope.launch {
             app.preferences.configFlow.collectLatest { cfg ->
                 val wasEnabled = currentConfig.trackingEnabled
@@ -101,7 +113,7 @@ class MediaTrackerService : NotificationListenerService() {
         } catch (_: Exception) {
         }
         synchronized(registeredCallbacks) {
-            registeredCallbacks.forEach { (controller, callback) ->
+            registeredCallbacks.values.forEach { (controller, callback) ->
                 try {
                     controller.unregisterCallback(callback)
                 } catch (_: Exception) {
@@ -112,15 +124,15 @@ class MediaTrackerService : NotificationListenerService() {
     }
 
     private fun syncControllers(controllers: List<MediaController>) {
-        val activeSet = controllers.toSet()
+        val activeTokens = controllers.associateBy { it.sessionToken }
 
         synchronized(registeredCallbacks) {
             val iterator = registeredCallbacks.entries.iterator()
             while (iterator.hasNext()) {
-                val (controller, callback) = iterator.next()
-                if (controller !in activeSet) {
+                val (token, pair) = iterator.next()
+                if (token !in activeTokens) {
                     try {
-                        controller.unregisterCallback(callback)
+                        pair.first.unregisterCallback(pair.second)
                     } catch (_: Exception) {
                     }
                     iterator.remove()
@@ -128,12 +140,14 @@ class MediaTrackerService : NotificationListenerService() {
             }
 
             for (controller in controllers) {
-                if (controller !in registeredCallbacks) {
+                val token = controller.sessionToken
+                if (token !in registeredCallbacks) {
                     val callback = createControllerCallback(controller)
-                    registeredCallbacks[controller] = callback
+                    registeredCallbacks[token] = controller to callback
                     controller.registerCallback(callback)
-                    handleControllerEvent(controller)
                 }
+                // Always evaluate current state in case active player paused or another took over
+                handleControllerEvent(controller)
             }
         }
 
@@ -178,24 +192,23 @@ class MediaTrackerService : NotificationListenerService() {
         val app = application as EchoWrapApp
         val cfg = currentConfig
 
-        // Record package name once so user can toggle any player in Settings
         if (pkg !in cfg.discoveredPackages) {
             scope.launch { app.preferences.recordDiscoveredPackage(pkg) }
         }
 
-        // Fast-path skip for blocked/unwhitelisted apps (allocates nothing)
         if (!cfg.shouldTrackPackage(pkg)) {
             return
         }
 
         val state = controller.playbackState
         val rawState = state?.state ?: PlaybackState.STATE_NONE
-        val isPlaying = rawState == PlaybackState.STATE_PLAYING
+        val speed = state?.playbackSpeed ?: 1f
+        val isPlaying = rawState == PlaybackState.STATE_PLAYING && speed > 0f
         val isStopped = rawState == PlaybackState.STATE_STOPPED || rawState == PlaybackState.STATE_NONE
         val positionMs = state?.position ?: 0L
         val meta = controller.metadata
 
-        // If another non-playing idle controller fires while our active player is playing, ignore it
+        // Ignore idle background controllers when another active player is playing
         if (!isPlaying && activeControllerPackage != null && activeControllerPackage != pkg) {
             return
         }
@@ -210,7 +223,11 @@ class MediaTrackerService : NotificationListenerService() {
             return
         }
 
-        val snapshot = meta?.let { extractSnapshot(it, app) }
+        val snapshot = meta?.let { extractSnapshot(pkg, it, app) }
+        if (snapshot != null && isBrowserNoise(pkg, snapshot)) {
+            return
+        }
+
         if (isPlaying && snapshot != null && snapshot.title.isNotBlank()) {
             activeControllerPackage = pkg
         }
@@ -243,7 +260,11 @@ class MediaTrackerService : NotificationListenerService() {
         }
     }
 
-    private fun extractSnapshot(meta: MediaMetadata, app: EchoWrapApp): TrackMetadataSnapshot {
+    private fun extractSnapshot(
+        pkg: String,
+        meta: MediaMetadata,
+        app: EchoWrapApp
+    ): TrackMetadataSnapshot {
         val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: ""
@@ -254,18 +275,45 @@ class MediaTrackerService : NotificationListenerService() {
         val album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         val durationMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
 
+        val cleanArtist = artist.trim().ifEmpty { "Unknown Artist" }
+        val trackKey = if (title.isNotBlank()) TrackingRepository.buildTrackKey(cleanArtist, title) else ""
+
         val bitmap = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        val artPath = if (title.isNotBlank() && bitmap != null) {
-            app.repository.cacheArtwork(
-                artist = artist.ifBlank { "Unknown Artist" },
-                album = album,
-                title = title,
-                bitmap = bitmap
-            )
-        } else {
-            null
+
+        val isNewTrack = trackKey.isNotBlank() && trackKey != lastMetaKey
+        val sameAlbum = album.isNotBlank() && album.equals(lastMetaAlbum, ignoreCase = true)
+        if (isNewTrack) {
+            rejectedCarryOverSig = if (!sameAlbum) lastArtSignature else null
+            lastMetaKey = trackKey
+            lastMetaAlbum = album
+        }
+
+        var artPath: String? = null
+        if (title.isNotBlank() && bitmap != null) {
+            val sig = ArtCache.computeSignature(bitmap)
+            val isStaleCarryOver = sig != null && sig == rejectedCarryOverSig
+
+            if (!isStaleCarryOver) {
+                val shouldOverwrite = !isNewTrack && sig != null && sig != lastArtSignature
+                artPath = app.repository.cacheArtwork(
+                    artist = cleanArtist,
+                    album = album,
+                    title = title,
+                    bitmap = bitmap,
+                    overwrite = shouldOverwrite
+                )
+                if (shouldOverwrite && artPath != null) {
+                    scope.launch {
+                        app.repository.updateTrackArtwork(cleanArtist, title, artPath)
+                    }
+                }
+                if (sig != null) {
+                    rejectedCarryOverSig = null
+                    lastArtSignature = sig
+                }
+            }
         }
 
         return TrackMetadataSnapshot(
@@ -277,9 +325,26 @@ class MediaTrackerService : NotificationListenerService() {
         )
     }
 
+    private fun isBrowserNoise(pkg: String, snapshot: TrackMetadataSnapshot): Boolean {
+        val isBrowser = pkg in BROWSER_PACKAGES || pkg.contains("browser")
+        if (!isBrowser) return false
+        val titleLower = snapshot.title.trim().lowercase()
+        val artistLower = snapshot.artist.trim().lowercase()
+        if (titleLower.startsWith("spotify – web player") ||
+            titleLower.startsWith("spotify - web player")
+        ) {
+            return true
+        }
+        val artistLooksLikeDomain = Regex("^[a-z0-9.-]+\\.[a-z]{2,}$").matches(artistLower) ||
+            artistLower.startsWith("http://") ||
+            artistLower.startsWith("https://")
+        return artistLooksLikeDomain
+    }
+
     private fun persistCompleted(completed: CompletedPlay?) {
         if (completed == null) return
         val app = application as EchoWrapApp
+        val cfg = currentConfig
         scope.launch {
             app.repository.recordPlay(
                 title = completed.title,
@@ -290,8 +355,21 @@ class MediaTrackerService : NotificationListenerService() {
                 startedAtMs = completed.startedAtMs,
                 listenedMs = completed.listenedMs,
                 status = completed.status,
-                sourcePackage = completed.sourcePackage
+                sourcePackage = completed.sourcePackage,
+                config = cfg
             )
         }
+    }
+
+    companion object {
+        private val BROWSER_PACKAGES = setOf(
+            "com.brave.browser",
+            "com.android.chrome",
+            "com.huawei.browser",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx",
+            "com.opera.browser",
+            "com.sec.android.app.sbrowser"
+        )
     }
 }

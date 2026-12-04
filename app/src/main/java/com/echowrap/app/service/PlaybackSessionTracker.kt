@@ -60,9 +60,11 @@ class PlaybackSessionTracker(
         val wallNow = wallClock()
 
         if (metadata == null || metadata.title.isBlank()) {
-            // Player cleared metadata or hasn't populated title yet
-            if (!isPlaying && active != null && active?.sourcePackage == sourcePackage) {
-                return flushInternal(elapsedNow, config)
+            // Pause accumulation if metadata momentarily blanks out while paused, without splitting
+            val current = active
+            if (!isPlaying && current != null && current.sourcePackage == sourcePackage && current.segmentStartElapsedMs != null) {
+                current.accumulatedPlayMs += (elapsedNow - current.segmentStartElapsedMs!!).coerceAtLeast(0L)
+                current.segmentStartElapsedMs = null
             }
             return null
         }
@@ -109,14 +111,14 @@ class PlaybackSessionTracker(
             return completed
         }
 
-        // Same track: enrich missing metadata/art if it arrived late
+        // Same track: enrich metadata or replace art when corrected artwork arrives
         if (current.album.isBlank() && metadata.album.isNotBlank()) {
             current.album = metadata.album.trim()
         }
         if (current.durationMs <= 0L && metadata.durationMs > 0L) {
             current.durationMs = metadata.durationMs
         }
-        if (current.artPath == null && metadata.artPath != null) {
+        if (metadata.artPath != null) {
             current.artPath = metadata.artPath
         }
 
@@ -166,10 +168,6 @@ class PlaybackSessionTracker(
         return flushInternal(elapsedClock(), config)
     }
 
-    fun clearActiveWithoutSaving() {
-        active = null
-    }
-
     private fun currentAccumulatedMs(session: ActiveSession, elapsedNow: Long): Long {
         val running = session.segmentStartElapsedMs?.let { (elapsedNow - it).coerceAtLeast(0L) } ?: 0L
         return session.accumulatedPlayMs + running
@@ -179,10 +177,18 @@ class PlaybackSessionTracker(
         val session = active ?: return null
         active = null
 
-        val totalListenedMs = currentAccumulatedMs(session, elapsedNow)
+        val rawListenedMs = currentAccumulatedMs(session, elapsedNow)
         val ignoreUnderMs = config.ignoreUnderSeconds * 1000L
-        if (totalListenedMs < ignoreUnderMs) {
+        if (rawListenedMs < ignoreUnderMs) {
             return null
+        }
+
+        // Cap a single play event at track duration (or 15 min if duration is unknown)
+        // so stale/stuck MediaSession states never inflate listening minutes
+        val totalListenedMs = if (session.durationMs > 0L) {
+            min(rawListenedMs, session.durationMs)
+        } else {
+            min(rawListenedMs, MAX_UNKNOWN_DURATION_PLAY_MS)
         }
 
         val thresholdMs = computeThresholdMs(session.durationMs, config)
@@ -207,6 +213,8 @@ class PlaybackSessionTracker(
     }
 
     companion object {
+        private const val MAX_UNKNOWN_DURATION_PLAY_MS = 15 * 60_000L
+
         fun computeThresholdMs(durationMs: Long, config: TrackerConfig): Long {
             val minSecondsMs = config.minPlaySeconds * 1000L
             if (durationMs <= 0L) return minSecondsMs

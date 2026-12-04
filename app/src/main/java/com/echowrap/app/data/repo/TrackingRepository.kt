@@ -9,11 +9,14 @@ import com.echowrap.app.data.db.PlayStatus
 import com.echowrap.app.data.db.RangeSummaryRow
 import com.echowrap.app.data.db.RecentPlayRow
 import com.echowrap.app.data.db.TrackEntity
+import com.echowrap.app.data.prefs.TrackerConfig
+import com.echowrap.app.service.PlaybackSessionTracker
 import com.echowrap.app.util.ArtCache
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.min
 
 data class NowPlayingSnapshot(
     val title: String,
@@ -45,8 +48,26 @@ class TrackingRepository(
     fun observeSummaryInRange(startMs: Long, endMs: Long): Flow<RangeSummaryRow> =
         playEventDao.observeSummaryInRange(startMs, endMs)
 
-    fun cacheArtwork(artist: String, album: String, title: String, bitmap: Bitmap?): String? =
-        ArtCache.saveArtIfAbsent(context, artist, album, title, bitmap)
+    fun cacheArtwork(
+        artist: String,
+        album: String,
+        title: String,
+        bitmap: Bitmap?,
+        overwrite: Boolean = false
+    ): String? = ArtCache.saveArt(context, artist, album, title, bitmap, overwrite)
+
+    suspend fun migrateLegacyArtIfNeeded() {
+        if (ArtCache.migrateLegacyCacheIfNeeded(context)) {
+            trackDao.clearLegacyArtPaths()
+        }
+    }
+
+    suspend fun updateTrackArtwork(artist: String, title: String, artPath: String?) {
+        if (title.isBlank() || artPath == null) return
+        val cleanArtist = artist.trim().ifEmpty { "Unknown Artist" }
+        val key = buildTrackKey(cleanArtist, title)
+        trackDao.updateArtPath(key, artPath)
+    }
 
     suspend fun recordPlay(
         title: String,
@@ -57,13 +78,15 @@ class TrackingRepository(
         startedAtMs: Long,
         listenedMs: Long,
         status: PlayStatus,
-        sourcePackage: String
+        sourcePackage: String,
+        config: TrackerConfig = TrackerConfig()
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return
         val cleanArtist = artist.trim().ifEmpty { "Unknown Artist" }
         val cleanAlbum = album.trim()
         val key = buildTrackKey(cleanArtist, cleanTitle)
+        val safeListenedMs = if (durationMs > 0L) min(listenedMs, durationMs) else listenedMs
 
         db.withTransaction {
             val existing = trackDao.getByKey(key)
@@ -90,11 +113,39 @@ class TrackingRepository(
                 if (insertedId > 0L) insertedId else trackDao.getByKey(key)?.id ?: return@withTransaction
             }
 
+            // Coalesce accidental split plays (e.g. brief session drop/pause-stop-resume within 2 min)
+            val latest = playEventDao.getLatestEvent()
+            val effectiveDuration = if (durationMs > 0L) durationMs else (latest?.trackDurationMs ?: 0L)
+            if (latest != null &&
+                latest.trackId == trackId &&
+                latest.sourcePackage == sourcePackage
+            ) {
+                val gapMs = startedAtMs - (latest.startedAtMs + latest.listenedMs)
+                val combined = latest.listenedMs + safeListenedMs
+                val fitsSinglePlay = effectiveDuration <= 0L || combined <= (effectiveDuration + 5_000L)
+                if (gapMs in -2_000L..120_000L && fitsSinglePlay) {
+                    val mergedMs = if (effectiveDuration > 0L) min(combined, effectiveDuration) else combined
+                    val thresholdMs = PlaybackSessionTracker.computeThresholdMs(effectiveDuration, config)
+                    val mergedStatus = when {
+                        mergedMs < thresholdMs -> PlayStatus.SKIPPED
+                        effectiveDuration > 0L && (mergedMs * 100L / effectiveDuration) >= config.fullListenPercent -> PlayStatus.FULL
+                        else -> PlayStatus.COUNTED
+                    }
+                    playEventDao.updateEventProgress(
+                        id = latest.id,
+                        listenedMs = mergedMs,
+                        trackDurationMs = effectiveDuration,
+                        status = mergedStatus
+                    )
+                    return@withTransaction
+                }
+            }
+
             playEventDao.insert(
                 PlayEventEntity(
                     trackId = trackId,
                     startedAtMs = startedAtMs,
-                    listenedMs = listenedMs,
+                    listenedMs = safeListenedMs,
                     trackDurationMs = durationMs,
                     status = status,
                     sourcePackage = sourcePackage

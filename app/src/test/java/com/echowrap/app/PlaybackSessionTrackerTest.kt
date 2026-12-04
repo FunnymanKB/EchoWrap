@@ -105,4 +105,44 @@ class PlaybackSessionTrackerTest {
         assertNotNull(secondLoop)
         assertEquals(PlayStatus.FULL, secondLoop?.status)
     }
+
+    @Test
+    fun capsSinglePlayAtTrackDuration() {
+        var elapsed = 0L
+        val tracker = PlaybackSessionTracker(elapsedClock = { elapsed }, wallClock = { 1_000L + elapsed })
+        val fourThirtySong = TrackMetadataSnapshot("Vaamma Duraiyamma", "G. V. Prakash", "Movie", 270_000L, null)
+
+        tracker.onMetadataOrPlaybackUpdate("com.huawei.music", fourThirtySong, true, 0L, defaultConfig)
+        elapsed += 1_226_000L // 20:26 stuck state
+        val completed = tracker.flushActiveSession(defaultConfig)
+
+        assertNotNull(completed)
+        assertEquals(270_000L, completed?.listenedMs)
+        assertEquals(PlayStatus.FULL, completed?.status)
+    }
+
+    @Test
+    fun replacesArtPathWhenCorrectedArtworkArrivesAndDoesNotSplitOnBlankPause() {
+        var elapsed = 0L
+        val tracker = PlaybackSessionTracker(elapsedClock = { elapsed }, wallClock = { 1_000L + elapsed })
+        val initial = TrackMetadataSnapshot("Asku Laska", "Harris Jayaraj", "", 240_000L, null)
+        val updated = TrackMetadataSnapshot("Asku Laska", "Harris Jayaraj", "Nanban", 240_000L, "/cache/nanban.webp")
+
+        tracker.onMetadataOrPlaybackUpdate("com.brave.browser", initial, true, 0L, defaultConfig)
+        elapsed += 30_000L
+        // Corrected art arrives
+        assertNull(tracker.onMetadataOrPlaybackUpdate("com.brave.browser", updated, true, 30_000L, defaultConfig))
+        elapsed += 30_000L
+        // Brief pause with blank metadata should not flush/split
+        assertNull(tracker.onMetadataOrPlaybackUpdate("com.brave.browser", null, false, 60_000L, defaultConfig))
+        elapsed += 10_000L
+        assertNull(tracker.onMetadataOrPlaybackUpdate("com.brave.browser", updated, true, 60_000L, defaultConfig))
+        elapsed += 30_000L
+
+        val completed = tracker.flushActiveSession(defaultConfig)
+        assertNotNull(completed)
+        assertEquals(90_000L, completed?.listenedMs)
+        assertEquals("/cache/nanban.webp", completed?.artPath)
+        assertEquals("Nanban", completed?.album)
+    }
 }

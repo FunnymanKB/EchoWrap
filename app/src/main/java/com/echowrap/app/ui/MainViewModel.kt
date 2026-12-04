@@ -92,6 +92,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.migrateLegacyArtIfNeeded()
+        }
         refreshSystemStatus()
         discoverInstalledMusicApps()
         loadWrapped(WrappedPeriod.THIS_YEAR)

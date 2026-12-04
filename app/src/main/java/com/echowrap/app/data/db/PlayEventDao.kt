@@ -14,6 +14,12 @@ interface PlayEventDao {
     @Query("SELECT * FROM play_events ORDER BY started_at_ms ASC")
     suspend fun getAllEvents(): List<PlayEventEntity>
 
+    @Query("SELECT * FROM play_events ORDER BY started_at_ms DESC LIMIT 1")
+    suspend fun getLatestEvent(): PlayEventEntity?
+
+    @Query("UPDATE play_events SET listened_ms = :listenedMs, track_duration_ms = :trackDurationMs, status = :status WHERE id = :id")
+    suspend fun updateEventProgress(id: Long, listenedMs: Long, trackDurationMs: Long, status: PlayStatus)
+
     @Query("SELECT COUNT(*) FROM play_events WHERE track_id = :trackId AND started_at_ms = :startedAtMs")
     suspend fun existsEvent(trackId: Long, startedAtMs: Long): Int
 
