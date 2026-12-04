@@ -13,6 +13,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import kotlin.math.min
 
 @Serializable
 data class BackupPayload(
@@ -33,7 +36,26 @@ data class BackupEvent(
     val sourcePackage: String
 )
 
+data class SanitizedBackupEvent(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val trackDurationMs: Long,
+    val startedAtMs: Long,
+    val listenedMs: Long,
+    val status: PlayStatus,
+    val sourcePackage: String
+)
+
 object BackupManager {
+    private const val CURRENT_SCHEMA_VERSION = 1
+    private const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB safety limit
+    private const val MAX_EVENTS_PER_IMPORT = 250_000
+    private const val MAX_TEXT_LEN = 300
+    private const val MAX_PACKAGE_LEN = 150
+    private const val MAX_UNKNOWN_DURATION_MS = 15 * 60_000L
+    private const val FUTURE_TOLERANCE_MS = 24 * 60 * 60_000L
+
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -60,6 +82,7 @@ object BackupManager {
                 )
             }
             val payload = BackupPayload(
+                schemaVersion = CURRENT_SCHEMA_VERSION,
                 exportedAtMs = System.currentTimeMillis(),
                 events = events
             )
@@ -76,27 +99,33 @@ object BackupManager {
         uri: Uri
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
-                it.readText()
+            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                readTextBounded(stream, MAX_BACKUP_BYTES)
             } ?: error("Unable to open backup file")
 
             val payload = json.decodeFromString<BackupPayload>(raw)
+            require(payload.schemaVersion in 1..CURRENT_SCHEMA_VERSION) {
+                "Unsupported backup version: ${payload.schemaVersion}"
+            }
+            require(payload.events.size <= MAX_EVENTS_PER_IMPORT) {
+                "Backup exceeds maximum allowed events"
+            }
+
+            val nowMs = System.currentTimeMillis()
             val trackDao = db.trackDao()
             val eventDao = db.playEventDao()
             var importedCount = 0
 
             db.withTransaction {
-                for (ev in payload.events) {
-                    val cleanTitle = ev.title.trim()
-                    if (cleanTitle.isEmpty()) continue
-                    val cleanArtist = ev.artist.trim().ifEmpty { "Unknown Artist" }
-                    val key = TrackingRepository.buildTrackKey(cleanArtist, cleanTitle)
+                for (rawEv in payload.events) {
+                    val ev = sanitizeEvent(rawEv, nowMs) ?: continue
+                    val key = TrackingRepository.buildTrackKey(ev.artist, ev.title)
 
                     val existing = trackDao.getByKey(key)
                     val trackId = if (existing != null) {
                         trackDao.enrichMetadata(
                             id = existing.id,
-                            album = ev.album.trim(),
+                            album = ev.album,
                             durationMs = ev.trackDurationMs,
                             artPath = null
                         )
@@ -105,9 +134,9 @@ object BackupManager {
                         val id = trackDao.insertIgnore(
                             TrackEntity(
                                 trackKey = key,
-                                title = cleanTitle,
-                                artist = cleanArtist,
-                                album = ev.album.trim(),
+                                title = ev.title,
+                                artist = ev.artist,
+                                album = ev.album,
                                 durationMs = ev.trackDurationMs,
                                 artPath = null,
                                 firstHeardAt = ev.startedAtMs
@@ -117,15 +146,13 @@ object BackupManager {
                     }
 
                     if (eventDao.existsEvent(trackId, ev.startedAtMs) == 0) {
-                        val status = PlayStatus.entries.firstOrNull { it.name == ev.status }
-                            ?: PlayStatus.COUNTED
                         eventDao.insert(
                             PlayEventEntity(
                                 trackId = trackId,
                                 startedAtMs = ev.startedAtMs,
                                 listenedMs = ev.listenedMs,
                                 trackDurationMs = ev.trackDurationMs,
-                                status = status,
+                                status = ev.status,
                                 sourcePackage = ev.sourcePackage
                             )
                         )
@@ -136,5 +163,61 @@ object BackupManager {
 
             importedCount
         }
+    }
+
+    fun sanitizeEvent(ev: BackupEvent, nowMs: Long = System.currentTimeMillis()): SanitizedBackupEvent? {
+        val cleanTitle = cleanField(ev.title, MAX_TEXT_LEN)
+        if (cleanTitle.isEmpty()) return null
+
+        val cleanArtist = cleanField(ev.artist, MAX_TEXT_LEN).ifEmpty { "Unknown Artist" }
+        val cleanAlbum = cleanField(ev.album, MAX_TEXT_LEN)
+        val cleanPackage = cleanField(ev.sourcePackage, MAX_PACKAGE_LEN)
+            .filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+            .ifEmpty { "unknown" }
+
+        if (ev.startedAtMs <= 0L || ev.startedAtMs > nowMs + FUTURE_TOLERANCE_MS) {
+            return null
+        }
+        if (ev.listenedMs <= 0L) {
+            return null
+        }
+
+        val safeDuration = ev.trackDurationMs.coerceIn(0L, 6 * 60 * 60_000L)
+        val safeListened = if (safeDuration > 0L) {
+            min(ev.listenedMs, safeDuration)
+        } else {
+            min(ev.listenedMs, MAX_UNKNOWN_DURATION_MS)
+        }
+        val status = PlayStatus.entries.firstOrNull { it.name == ev.status } ?: PlayStatus.COUNTED
+
+        return SanitizedBackupEvent(
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = cleanAlbum,
+            trackDurationMs = safeDuration,
+            startedAtMs = ev.startedAtMs,
+            listenedMs = safeListened,
+            status = status,
+            sourcePackage = cleanPackage
+        )
+    }
+
+    private fun cleanField(value: String, maxLen: Int): String =
+        value.replace(Regex("[\\p{Cntrl}&&[^\\t]]"), " ")
+            .trim()
+            .take(maxLen)
+
+    private fun readTextBounded(input: InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            require(total <= maxBytes) { "Backup file exceeds 25 MB limit" }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 }

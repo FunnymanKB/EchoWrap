@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
@@ -98,6 +99,7 @@ class EchoPlayerService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, exoPlayer)
             .setSessionActivity(pendingIntent)
+            .setCallback(sessionCallback)
             .build()
 
         scope.launch {
@@ -135,6 +137,24 @@ class EchoPlayerService : MediaSessionService() {
         player = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private val sessionCallback = object : MediaSession.Callback {
+        @OptIn(UnstableApi::class)
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val isTrusted = controller.packageName == packageName ||
+                controller.uid == Process.myUid() ||
+                controller.uid == Process.SYSTEM_UID ||
+                session.isMediaNotificationController(controller) ||
+                controller.packageName in TRUSTED_SYSTEM_CONTROLLERS
+            if (!isTrusted) {
+                return MediaSession.ConnectionResult.reject()
+            }
+            return super.onConnect(session, controller)
+        }
     }
 
     private val playerListener = object : Player.Listener {
@@ -325,6 +345,14 @@ class EchoPlayerService : MediaSessionService() {
     companion object {
         const val EXTRA_SONG_ID = "song_id"
         const val EXTRA_DURATION_MS = "duration_ms"
+
+        private val TRUSTED_SYSTEM_CONTROLLERS = setOf(
+            "com.android.systemui",
+            "com.android.bluetooth",
+            "com.google.android.bluetooth",
+            "com.huawei.systemui",
+            "android"
+        )
 
         private val _playerState = MutableStateFlow(BuiltInPlayerState())
         val playerState: StateFlow<BuiltInPlayerState> = _playerState.asStateFlow()

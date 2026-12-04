@@ -129,7 +129,7 @@ class LocalMusicRepository(private val context: Context) {
                     retriever.setDataSource(context, contentUri)
                     val bytes = retriever.embeddedPicture
                     if (bytes != null) {
-                        bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        bitmap = decodeSampledBitmap(bytes, 512)
                     }
                 } finally {
                     runCatching { retriever.release() }
@@ -146,5 +146,18 @@ class LocalMusicRepository(private val context: Context) {
         } finally {
             bitmap?.recycle()
         }
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, targetSizePx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > targetSizePx * 2 ||
+            bounds.outHeight / sampleSize > targetSizePx * 2
+        ) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 }

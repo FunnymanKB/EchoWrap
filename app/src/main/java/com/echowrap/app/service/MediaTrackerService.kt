@@ -144,7 +144,7 @@ class MediaTrackerService : NotificationListenerService() {
                 if (token !in registeredCallbacks) {
                     val callback = createControllerCallback(controller)
                     registeredCallbacks[token] = controller to callback
-                    controller.registerCallback(callback)
+                    runCatching { controller.registerCallback(callback) }
                 }
                 // Always evaluate current state in case active player paused or another took over
                 handleControllerEvent(controller)
@@ -203,13 +203,13 @@ class MediaTrackerService : NotificationListenerService() {
             return
         }
 
-        val state = controller.playbackState
+        val state = runCatching { controller.playbackState }.getOrNull()
         val rawState = state?.state ?: PlaybackState.STATE_NONE
         val speed = state?.playbackSpeed ?: 1f
         val isPlaying = rawState == PlaybackState.STATE_PLAYING && speed > 0f
         val isStopped = rawState == PlaybackState.STATE_STOPPED || rawState == PlaybackState.STATE_NONE
         val positionMs = state?.position ?: 0L
-        val meta = controller.metadata
+        val meta = runCatching { controller.metadata }.getOrNull()
 
         // Ignore idle background controllers when another active player is playing
         if (!isPlaying && activeControllerPackage != null && activeControllerPackage != pkg) {

@@ -66,6 +66,9 @@ object ArtCache {
         val hash = sha256Short(keySource)
         val dir = File(context.filesDir, CACHE_DIR_NAME).apply { if (!exists()) mkdirs() }
         val target = File(dir, "$hash.webp")
+        if (!target.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+            return null
+        }
         if (!overwrite && target.exists() && target.length() > 0L) {
             return target.absolutePath
         }
