@@ -2,9 +2,11 @@ package com.echowrap.app.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.echowrap.app.player.EchoPlayerService.Companion.toMediaItem
 import com.google.common.util.concurrent.ListenableFuture
@@ -54,6 +56,15 @@ class PlayerManager(private val context: Context) {
     fun togglePlayPause() {
         withController { ctrl ->
             if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
+        }
+    }
+
+    fun stopPlayback() {
+        withController { ctrl ->
+            ctrl.sendCustomCommand(
+                SessionCommand(EchoPlayerService.ACTION_STOP_PLAYBACK, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
         }
     }
 

@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -20,7 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Renders a crisp 1080x1920 shareable Wrapped poster offline via Android Canvas
+ * Renders a 1080x1920 2026-style thermal-glow Wrapped poster offline via Android Canvas
  * and saves it directly into Pictures/EchoWrap.
  */
 object WrappedCardExporter {
@@ -39,35 +40,58 @@ object WrappedCardExporter {
     }
 
     private fun drawPoster(canvas: Canvas, report: WrappedReport) {
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(),
+        // Charcoal base
+        canvas.drawColor(Color.parseColor("#141418"))
+
+        // Top & bottom thermal glow blobs matching 2026 aesthetic
+        val topGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                WIDTH * 0.5f, 120f, 650f,
                 intArrayOf(
-                    Color.parseColor("#0A2E1A"),
-                    Color.parseColor("#0C0E18"),
-                    Color.parseColor("#241242")
+                    Color.argb(190, 52, 211, 153),
+                    Color.argb(140, 99, 102, 241),
+                    Color.TRANSPARENT
                 ),
-                floatArrayOf(0f, 0.5f, 1f),
+                floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), bgPaint)
+        canvas.drawRect(0f, 0f, WIDTH.toFloat(), 900f, topGlow)
+
+        val bottomGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                WIDTH * 0.55f, HEIGHT - 140f, 700f,
+                intArrayOf(
+                    Color.argb(180, 255, 77, 109),
+                    Color.argb(130, 34, 211, 238),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, HEIGHT - 950f, WIDTH.toFloat(), HEIGHT.toFloat(), bottomGlow)
 
         val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(110, 18, 22, 34)
+            color = Color.argb(185, 18, 20, 28)
         }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 3f
-            color = Color.argb(140, 29, 185, 84)
+            strokeWidth = 2.5f
+            shader = LinearGradient(
+                0f, 120f, WIDTH.toFloat(), HEIGHT - 120f,
+                Color.argb(160, 52, 211, 153),
+                Color.argb(160, 255, 77, 109),
+                Shader.TileMode.CLAMP
+            )
         }
         val cardRect = RectF(64f, 120f, WIDTH - 64f, HEIGHT - 120f)
         canvas.drawRoundRect(cardRect, 48f, 48f, cardPaint)
         canvas.drawRoundRect(cardRect, 48f, 48f, borderPaint)
 
-        val greenPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1DB954")
-            textSize = 34f
+        val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A5B4FC")
+            textSize = 32f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val whiteBigPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -77,11 +101,11 @@ object WrappedCardExporter {
         }
         val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#CBD5E1")
-            textSize = 36f
+            textSize = 34f
         }
         val sectionLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#22D3EE")
-            textSize = 30f
+            color = Color.parseColor("#FB7185")
+            textSize = 28f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val itemPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -94,13 +118,18 @@ object WrappedCardExporter {
         val maxTextWidth = WIDTH - 240f
         var y = 220f
 
-        canvas.drawText("ECHOWRAP  •  ${report.periodLabel.uppercase()}", left, y, greenPaint)
+        canvas.drawText(
+            "${report.listenerName.uppercase()}'S ECHOWRAP  •  ${report.periodLabel.uppercase()}",
+            left,
+            y,
+            labelPaint
+        )
         y += 130f
 
         canvas.drawText("${FormatUtils.formatMinutes(report.summary.totalListenedMs)} min", left, y, whiteBigPaint)
         y += 56f
         canvas.drawText(
-            "${report.summary.countedPlays} songs  •  ${report.summary.uniqueArtists} artists",
+            "${report.summary.countedPlays} plays  •  ${report.clusteredArtists.size} artists  •  Age ${report.listeningAge}",
             left,
             y,
             subPaint
@@ -116,12 +145,12 @@ object WrappedCardExporter {
         }
 
         y += 54f
-        sectionLabelPaint.color = Color.parseColor("#FBBF24")
-        canvas.drawText("TOP ARTISTS", left, y, sectionLabelPaint)
+        sectionLabelPaint.color = Color.parseColor("#34D399")
+        canvas.drawText("TOP ARTISTS (LISTENING HOURS)", left, y, sectionLabelPaint)
         y += 56f
-        report.topArtists.take(5).forEachIndexed { idx, artist ->
+        report.clusteredArtists.take(5).forEachIndexed { idx, artist ->
             val line = ellipsize(
-                "${idx + 1}. ${artist.artist} (${FormatUtils.formatDurationHuman(artist.totalListenedMs)})",
+                "${idx + 1}. ${artist.displayName} (${FormatUtils.formatDurationHuman(artist.totalListenedMs)})",
                 itemPaint,
                 maxTextWidth
             )
@@ -130,10 +159,10 @@ object WrappedCardExporter {
         }
 
         y = HEIGHT - 280f
-        canvas.drawText("PERSONA: ${report.persona.title.uppercase()}", left, y, greenPaint)
+        canvas.drawText("SOUND STATUS: ${report.soundStatus.title.uppercase()}", left, y, labelPaint)
         y += 54f
         canvas.drawText(
-            "Peak: ${FormatUtils.formatHourLabel(report.peakHour)} • ${report.longestStreakDays}d streak • 100% Offline",
+            "${report.persona.title} • ${report.longestStreakDays}d streak • 100% Offline",
             left,
             y,
             subPaint

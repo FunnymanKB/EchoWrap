@@ -46,7 +46,11 @@ data class TrackEntity(
     @ColumnInfo(name = "art_path")
     val artPath: String? = null,
     @ColumnInfo(name = "first_heard_at")
-    val firstHeardAt: Long
+    val firstHeardAt: Long,
+    @ColumnInfo(name = "genre", defaultValue = "")
+    val genre: String = "",
+    @ColumnInfo(name = "release_year", defaultValue = "0")
+    val releaseYear: Int = 0
 )
 
 @Entity(
@@ -142,6 +146,26 @@ data class PlayerBreakdownRow(
 )
 
 data class PlayTimestampRow(
+    val startedAtMs: Long,
+    val listenedMs: Long,
+    val status: PlayStatus
+)
+
+data class TrackWrappedStatRow(
+    val trackId: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val genre: String,
+    val releaseYear: Int,
+    val artPath: String?,
+    val playCount: Int,
+    val totalListenedMs: Long,
+    val firstHeardInRangeMs: Long
+)
+
+data class TrackEventDetailRow(
+    val trackId: Long,
     val startedAtMs: Long,
     val listenedMs: Long,
     val status: PlayStatus

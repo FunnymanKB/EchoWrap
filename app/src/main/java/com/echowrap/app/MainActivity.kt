@@ -9,6 +9,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,6 +49,7 @@ import com.echowrap.app.ui.screens.HomeScreen
 import com.echowrap.app.ui.screens.LibraryScreen
 import com.echowrap.app.ui.screens.MiniPlayerBar
 import com.echowrap.app.ui.screens.NowPlayingSheet
+import com.echowrap.app.ui.screens.OnboardingScreen
 import com.echowrap.app.ui.screens.SettingsScreen
 import com.echowrap.app.ui.screens.WrappedScreen
 import com.echowrap.app.ui.screens.WrappedStoryOverlay
@@ -64,7 +70,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            EchoWrapTheme {
+            val config by viewModel.config.collectAsStateWithLifecycle()
+            EchoWrapTheme(
+                themePreset = config.themePreset,
+                accentPreset = config.accentPreset
+            ) {
                 EchoWrapRoot(
                     viewModel = viewModel,
                     onLaunchIntent = { intent ->
@@ -84,6 +94,8 @@ private fun EchoWrapRoot(
     val nowPlaying by viewModel.nowPlaying.collectAsStateWithLifecycle()
     val builtInPlayerState by viewModel.builtInPlayerState.collectAsStateWithLifecycle()
     val localSongs by viewModel.localSongs.collectAsStateWithLifecycle()
+    val allFolders by viewModel.allFolders.collectAsStateWithLifecycle()
+    val artistHierarchyPair by viewModel.artistHierarchyData.collectAsStateWithLifecycle()
     val hasAudioPermission by viewModel.hasAudioPermission.collectAsStateWithLifecycle()
     val isScanningSongs by viewModel.isScanningSongs.collectAsStateWithLifecycle()
     val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
@@ -99,6 +111,7 @@ private fun EchoWrapRoot(
     var currentTab by rememberSaveable { mutableStateOf(BottomTab.LIBRARY) }
     var showStoryOverlay by rememberSaveable { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var pendingArtistPhotoKey by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -128,6 +141,16 @@ private fun EchoWrapRoot(
         viewModel.refreshAudioLibrary()
     }
 
+    val artistPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        val targetKey = pendingArtistPhotoKey
+        pendingArtistPhotoKey = null
+        if (uri != null && !targetKey.isNullOrBlank()) {
+            viewModel.saveArtistPhoto(targetKey, uri)
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -138,6 +161,18 @@ private fun EchoWrapRoot(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.importBackup(uri)
+    }
+
+    if (!config.onboardingDone) {
+        OnboardingScreen(
+            initialName = config.displayName,
+            selectedAccent = config.accentPreset,
+            onSelectAccent = viewModel::setAccentPreset,
+            onComplete = { chosenName ->
+                viewModel.completeOnboarding(chosenName)
+            }
+        )
+        return
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -177,6 +212,10 @@ private fun EchoWrapRoot(
                 when (currentTab) {
                     BottomTab.LIBRARY -> LibraryScreen(
                         songs = localSongs,
+                        allFolders = allFolders,
+                        artistHierarchy = artistHierarchyPair.first,
+                        mergeSuggestions = artistHierarchyPair.second,
+                        config = config,
                         hasAudioPermission = hasAudioPermission,
                         isScanning = isScanningSongs,
                         playerState = builtInPlayerState,
@@ -194,9 +233,17 @@ private fun EchoWrapRoot(
                             viewModel.playSongs(list, idx, shuffle = false)
                         },
                         onShuffleAll = { list ->
-                            val startIdx = if (list.isNotEmpty()) (list.indices).random() else 0
+                            val startIdx = if (list.isNotEmpty()) list.indices.random() else 0
                             viewModel.playSongs(list, startIdx, shuffle = true)
-                        }
+                        },
+                        onToggleFolder = viewModel::toggleFolderIncluded,
+                        onResetFolders = viewModel::resetFolderFilters,
+                        onPickArtistPhoto = { canonicalKey ->
+                            pendingArtistPhotoKey = canonicalKey
+                            artistPhotoLauncher.launch("image/*")
+                        },
+                        onClearArtistPhoto = viewModel::clearArtistPhoto,
+                        onAcceptMergeSuggestion = viewModel::mergeArtistVariant
                     )
 
                     BottomTab.ACTIVITY -> HomeScreen(
@@ -223,13 +270,18 @@ private fun EchoWrapRoot(
                         isLoading = isLoadingWrapped,
                         onSelectPeriod = viewModel::selectPeriod,
                         onLaunchStory = { showStoryOverlay = true },
-                        onSavePngCard = viewModel::exportWrappedCard
+                        onSavePngCard = viewModel::exportWrappedCard,
+                        onPlayTopSongs = viewModel::playTopSongsFromWrapped
                     )
 
                     BottomTab.SETTINGS -> SettingsScreen(
                         config = config,
                         systemStatus = systemStatus,
                         installedMusicPackages = installedMusicPackages,
+                        onUpdateDisplayName = viewModel::setDisplayName,
+                        onSelectTheme = viewModel::setThemePreset,
+                        onSelectAccent = viewModel::setAccentPreset,
+                        onRemoveArtistAlias = viewModel::removeArtistAlias,
                         onToggleTracking = viewModel::setTrackingEnabled,
                         onChangeMinSeconds = viewModel::setMinPlaySeconds,
                         onChangeMinPercent = viewModel::setMinPlayPercent,
@@ -249,13 +301,18 @@ private fun EchoWrapRoot(
             }
         }
 
-        if (showNowPlaying && builtInPlayerState.songId != null) {
+        AnimatedVisibility(
+            visible = showNowPlaying && builtInPlayerState.songId != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) {
             NowPlayingSheet(
                 playerState = builtInPlayerState,
                 readPositionMs = viewModel::currentBuiltInPositionMs,
                 onDismiss = { showNowPlaying = false },
                 onSeekTo = viewModel::seekBuiltInTo,
                 onTogglePlayPause = viewModel::toggleBuiltInPlayPause,
+                onStop = viewModel::stopBuiltInPlayback,
                 onPrevious = viewModel::skipBuiltInPrevious,
                 onNext = viewModel::skipBuiltInNext,
                 onToggleShuffle = viewModel::toggleBuiltInShuffle,
@@ -264,12 +321,19 @@ private fun EchoWrapRoot(
         }
 
         val report = wrappedReport
-        if (showStoryOverlay && report != null && !report.isEmpty) {
-            WrappedStoryOverlay(
-                report = report,
-                onDismiss = { showStoryOverlay = false },
-                onSaveCard = viewModel::exportWrappedCard
-            )
+        AnimatedVisibility(
+            visible = showStoryOverlay && report != null && !report.isEmpty,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            if (report != null) {
+                WrappedStoryOverlay(
+                    report = report,
+                    onDismiss = { showStoryOverlay = false },
+                    onSaveCard = viewModel::exportWrappedCard,
+                    onPlayTopSongs = viewModel::playTopSongsFromWrapped
+                )
+            }
         }
     }
 }

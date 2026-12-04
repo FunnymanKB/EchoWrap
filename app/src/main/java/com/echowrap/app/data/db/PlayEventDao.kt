@@ -201,4 +201,71 @@ interface PlayEventDao {
         """
     )
     suspend fun getEarliestPlayMs(): Long?
+
+    @Query(
+        """
+        SELECT pe.id AS eventId,
+               t.id AS trackId,
+               t.title AS title,
+               t.artist AS artist,
+               t.album AS album,
+               t.art_path AS artPath,
+               pe.started_at_ms AS startedAtMs,
+               pe.listened_ms AS listenedMs,
+               pe.track_duration_ms AS trackDurationMs,
+               pe.status AS status,
+               pe.source_package AS sourcePackage
+        FROM play_events pe
+        INNER JOIN tracks t ON t.id = pe.track_id
+        WHERE pe.started_at_ms >= :startMs
+          AND pe.started_at_ms <= :endMs
+          AND pe.status != 'SKIPPED'
+        ORDER BY pe.started_at_ms ASC
+        LIMIT 1
+        """
+    )
+    suspend fun getFirstCountedPlayInRange(startMs: Long, endMs: Long): RecentPlayRow?
+
+    @Query(
+        """
+        SELECT t.id AS trackId,
+               t.title AS title,
+               t.artist AS artist,
+               t.album AS album,
+               t.genre AS genre,
+               t.release_year AS releaseYear,
+               t.art_path AS artPath,
+               SUM(CASE WHEN pe.status != 'SKIPPED' THEN 1 ELSE 0 END) AS playCount,
+               SUM(CASE WHEN pe.status != 'SKIPPED' THEN pe.listened_ms ELSE 0 END) AS totalListenedMs,
+               MIN(pe.started_at_ms) AS firstHeardInRangeMs
+        FROM play_events pe
+        INNER JOIN tracks t ON t.id = pe.track_id
+        WHERE pe.started_at_ms >= :startMs
+          AND pe.started_at_ms <= :endMs
+          AND pe.status != 'SKIPPED'
+        GROUP BY t.id
+        ORDER BY totalListenedMs DESC, playCount DESC
+        """
+    )
+    suspend fun getTrackWrappedStatsInRange(startMs: Long, endMs: Long): List<TrackWrappedStatRow>
+
+    @Query(
+        """
+        SELECT pe.track_id AS trackId,
+               pe.started_at_ms AS startedAtMs,
+               pe.listened_ms AS listenedMs,
+               pe.status AS status
+        FROM play_events pe
+        WHERE pe.started_at_ms >= :startMs
+          AND pe.started_at_ms <= :endMs
+          AND pe.status != 'SKIPPED'
+          AND pe.track_id IN (:trackIds)
+        ORDER BY pe.started_at_ms ASC
+        """
+    )
+    suspend fun getEventsForTracksInRange(
+        startMs: Long,
+        endMs: Long,
+        trackIds: List<Long>
+    ): List<TrackEventDetailRow>
 }

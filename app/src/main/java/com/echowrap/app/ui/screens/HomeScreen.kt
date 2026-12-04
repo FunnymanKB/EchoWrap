@@ -114,7 +114,7 @@ fun HomeScreen(
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = EchoColors.AccentGreen,
-                        contentColor = Color(0xFF041209)
+                        contentColor = EchoColors.OnAccent
                     )
                 ) {
                     Text("My Wrapped", fontWeight = FontWeight.Bold)

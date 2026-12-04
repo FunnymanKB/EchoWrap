@@ -1,19 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Outer folded echo ribbon loop (left-to-bottom sweep) -->
     <path
-        android:fillColor="#1DB954"
-        android:pathData="M54,26 C69.46,26 82,38.54 82,54 C82,69.46 69.46,82 54,82 C38.54,82 26,69.46 26,54 C26,38.54 38.54,26 54,26 Z" />
+        android:pathData="M34,34 C24,44 24,64 34,74 C44,84 62,84 72,74"
+        android:strokeWidth="7.5"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="26"
+                android:startY="34"
+                android:endX="72"
+                android:endY="74"
+                android:type="linear">
+                <item android:color="#22D3EE" android:offset="0" />
+                <item android:color="#34D399" android:offset="0.55" />
+                <item android:color="#FF4D6D" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner asymmetric echo wave / monogram stroke -->
     <path
-        android:fillColor="#0E1018"
-        android:pathData="M43,43 C50,39.5 60,40.2 66.5,44.2 L64.2,48 C58.6,44.6 50.2,44.1 44.6,46.9 Z" />
+        android:pathData="M43,40 L69,40 C75,40 78,44 76,50 L62,54 L76,59 C78,64 74,69 67,69 L45,69"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="43"
+                android:startY="40"
+                android:endX="76"
+                android:endY="69"
+                android:type="linear">
+                <item android:color="#F8FAFC" android:offset="0" />
+                <item android:color="#A7F3D0" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Core vinyl pulse dot -->
     <path
-        android:fillColor="#0E1018"
-        android:pathData="M44.5,51.5 C50.5,48.6 58.8,49.2 64.2,52.5 L62.1,55.9 C57.6,53.2 50.7,52.7 45.9,55 Z" />
-    <path
-        android:fillColor="#0E1018"
-        android:pathData="M46,59.5 C50.8,57.3 57.2,57.8 61.5,60.3 L59.7,63.3 C56.1,61.2 51,60.8 47.2,62.5 Z" />
+        android:fillColor="#FF4D6D"
+        android:pathData="M43,54 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
 </vector>

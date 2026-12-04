@@ -15,12 +15,19 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.echowrap.app.EchoWrapApp
 import com.echowrap.app.MainActivity
+import com.echowrap.app.R
 import com.echowrap.app.data.prefs.TrackerConfig
 import com.echowrap.app.service.PlaybackSessionTracker
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,10 +76,17 @@ class EchoPlayerService : MediaSessionService() {
     @Volatile
     private var currentConfig = TrackerConfig()
 
+    private val stopSessionCommand = SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY)
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         val app = application as EchoWrapApp
+
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .build()
+            .apply { setSmallIcon(R.drawable.ic_stat_echowrap) }
+        setMediaNotificationProvider(notificationProvider)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -97,9 +111,17 @@ class EchoPlayerService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        @Suppress("DEPRECATION")
+        val stopButton = CommandButton.Builder()
+            .setDisplayName("Stop")
+            .setSessionCommand(stopSessionCommand)
+            .setIconResId(R.drawable.ic_stop_playback)
+            .build()
+
         mediaSession = MediaSession.Builder(this, exoPlayer)
             .setSessionActivity(pendingIntent)
             .setCallback(sessionCallback)
+            .setCustomLayout(listOf(stopButton))
             .build()
 
         scope.launch {
@@ -113,6 +135,7 @@ class EchoPlayerService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep playing in background with notification & lock-screen controls if music is active
         val p = player
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
             stopSelf()
@@ -128,6 +151,7 @@ class EchoPlayerService : MediaSessionService() {
                 executeTrackerAction(app, finalAction)
             }
         }
+        _playerState.value = BuiltInPlayerState()
         mediaSession?.run {
             player.removeListener(playerListener)
             player.release()
@@ -153,8 +177,41 @@ class EchoPlayerService : MediaSessionService() {
             if (!isTrusted) {
                 return MediaSession.ConnectionResult.reject()
             }
-            return super.onConnect(session, controller)
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                .buildUpon()
+                .add(stopSessionCommand)
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
         }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_STOP_PLAYBACK) {
+                stopAndDismissPlayback()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+    }
+
+    private fun stopAndDismissPlayback() {
+        thresholdJob?.cancel()
+        val finalAction = tracker.finalizeCurrent(currentConfig)
+        dispatchAction(finalAction)
+        player?.let { p ->
+            p.pause()
+            p.stop()
+            p.clearMediaItems()
+        }
+        _playerState.value = BuiltInPlayerState()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private val playerListener = object : Player.Listener {
@@ -175,7 +232,7 @@ class EchoPlayerService : MediaSessionService() {
                 tracker.onTrackSelected(snapshot, p.isPlaying, currentConfig)
             }
             dispatchAction(action)
-            cacheArtworkForCurrent(mediaItem, snapshot)
+            cacheExtrasForCurrent(mediaItem, snapshot)
             rescheduleThresholdWake()
             publishPlayerState()
         }
@@ -204,7 +261,7 @@ class EchoPlayerService : MediaSessionService() {
                     val snap = item.toSnapshot(p.duration)
                     val action = tracker.onTrackSelected(snap, true, currentConfig)
                     dispatchAction(action)
-                    cacheArtworkForCurrent(item, snap)
+                    cacheExtrasForCurrent(item, snap)
                 }
                 rescheduleThresholdWake()
             } else if (playbackState == Player.STATE_ENDED) {
@@ -237,19 +294,32 @@ class EchoPlayerService : MediaSessionService() {
         }
     }
 
-    private fun cacheArtworkForCurrent(mediaItem: MediaItem, snapshot: BuiltInTrackSnapshot) {
+    private fun cacheExtrasForCurrent(mediaItem: MediaItem, snapshot: BuiltInTrackSnapshot) {
         val uri = mediaItem.localConfiguration?.uri ?: return
+        val extrasBundle = mediaItem.mediaMetadata.extras
+        val initialGenre = extrasBundle?.getString(EXTRA_GENRE).orEmpty()
+        val initialYear = extrasBundle?.getInt(EXTRA_RELEASE_YEAR) ?: 0
         val app = application as EchoWrapApp
         scope.launch(Dispatchers.IO) {
-            val path = app.localMusicRepository.extractAndCacheArtwork(
+            val extracted = app.localMusicRepository.extractExtrasForSong(
                 contentUri = uri,
                 artist = snapshot.artist,
                 album = snapshot.album,
-                title = snapshot.title
+                title = snapshot.title,
+                existingGenre = initialGenre,
+                existingYear = initialYear
             )
-            tracker.updateArtPath(path)
-            if (path != null) {
-                app.repository.updateTrackArtwork(snapshot.artist, snapshot.title, path)
+            tracker.updateArtPath(extracted.artPath)
+            if (extracted.artPath != null) {
+                app.repository.updateTrackArtwork(snapshot.artist, snapshot.title, extracted.artPath)
+            }
+            if (extracted.genre.isNotBlank() || extracted.releaseYear > 0) {
+                app.repository.enrichAudioTags(
+                    artist = snapshot.artist,
+                    title = snapshot.title,
+                    genre = extracted.genre,
+                    releaseYear = extracted.releaseYear
+                )
             }
         }
     }
@@ -345,6 +415,9 @@ class EchoPlayerService : MediaSessionService() {
     companion object {
         const val EXTRA_SONG_ID = "song_id"
         const val EXTRA_DURATION_MS = "duration_ms"
+        const val EXTRA_GENRE = "song_genre"
+        const val EXTRA_RELEASE_YEAR = "song_year"
+        const val ACTION_STOP_PLAYBACK = "com.echowrap.app.ACTION_STOP_PLAYBACK"
 
         private val TRUSTED_SYSTEM_CONTROLLERS = setOf(
             "com.android.systemui",
@@ -361,6 +434,8 @@ class EchoPlayerService : MediaSessionService() {
             val extras = Bundle().apply {
                 putLong(EXTRA_SONG_ID, id)
                 putLong(EXTRA_DURATION_MS, durationMs)
+                putString(EXTRA_GENRE, genre)
+                putInt(EXTRA_RELEASE_YEAR, releaseYear)
             }
             val metadata = MediaMetadata.Builder()
                 .setTitle(title)

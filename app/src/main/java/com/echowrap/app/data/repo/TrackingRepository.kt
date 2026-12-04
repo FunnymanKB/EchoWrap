@@ -69,6 +69,13 @@ class TrackingRepository(
         trackDao.updateArtPath(key, artPath)
     }
 
+    suspend fun enrichAudioTags(artist: String, title: String, genre: String, releaseYear: Int) {
+        if (title.isBlank() || (genre.isBlank() && releaseYear <= 0)) return
+        val cleanArtist = artist.trim().ifEmpty { "Unknown Artist" }
+        val key = buildTrackKey(cleanArtist, title)
+        trackDao.enrichAudioTags(key, genre.trim(), releaseYear)
+    }
+
     suspend fun insertBuiltInPlay(
         title: String,
         artist: String,

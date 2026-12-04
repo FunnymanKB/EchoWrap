@@ -1,9 +1,22 @@
 package com.echowrap.app.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.util.Size
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +43,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,8 +61,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,7 +75,9 @@ import androidx.media3.common.Player
 import com.echowrap.app.player.BuiltInPlayerState
 import com.echowrap.app.ui.theme.EchoColors
 import com.echowrap.app.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MiniPlayerBar(
@@ -88,12 +109,11 @@ fun MiniPlayerBar(
             .border(1.dp, EchoColors.BorderSubtle, RoundedCornerShape(16.dp))
             .clickable(onClick = onOpenNowPlaying)
     ) {
-        // Live thin timeline bar across top edge
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp)
-                .background(Color.White.copy(alpha = 0.1f))
+                .background(EchoColors.TextPrimary.copy(alpha = 0.08f))
         ) {
             Box(
                 modifier = Modifier
@@ -156,14 +176,49 @@ fun NowPlayingSheet(
     onDismiss: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onStop: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit
 ) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+
+    // Prevent underlying search bar from keeping focus or receiving touch bleed-through
+    BackHandler(onBack = onDismiss)
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+    }
+
     var positionMs by remember(playerState.songId) { mutableLongStateOf(readPositionMs()) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
+
+    val defaultBackdrop = EchoColors.AccentGreen.copy(alpha = 0.28f)
+    var extractedColor by remember(playerState.songId) { mutableStateOf(defaultBackdrop) }
+
+    LaunchedEffect(playerState.albumArtUri) {
+        val uri = playerState.albumArtUri
+        if (uri != null) {
+            val sampled = extractBackdropTint(context, uri)
+            if (sampled != null) {
+                extractedColor = sampled
+            }
+        }
+    }
+
+    val animatedBackdrop by animateColorAsState(
+        targetValue = extractedColor,
+        animationSpec = tween(550),
+        label = "playerBackdrop"
+    )
+
+    val artScale by animateFloatAsState(
+        targetValue = if (playerState.isPlaying) 1.0f else 0.92f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "artScale"
+    )
 
     LaunchedEffect(playerState.songId, playerState.isPlaying) {
         positionMs = readPositionMs()
@@ -193,175 +248,207 @@ fun NowPlayingSheet(
         }
     }
 
-    Column(
+    // Blocking full-screen surface consumes all pointer events so nothing bleeds through
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF12271D), EchoColors.BgDark)
+                    listOf(animatedBackdrop, EchoColors.BgDark, EchoColors.BgDark)
                 )
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Close player",
-                    tint = EchoColors.TextPrimary,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-            Text(
-                text = "PLAYING OFFLINE",
-                style = MaterialTheme.typography.labelMedium,
-                color = EchoColors.AccentMint,
-                fontWeight = FontWeight.Bold
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
             )
-            Spacer(Modifier.size(48.dp))
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        LocalArtImage(uri = playerState.albumArtUri, sizeDp = 264, cornerRadiusDp = 24)
-
-        Spacer(Modifier.height(28.dp))
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = playerState.title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = EchoColors.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = buildString {
-                    append(playerState.artist)
-                    if (playerState.album.isNotBlank()) {
-                        append(" • ")
-                        append(playerState.album)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent()
                     }
-                },
-                style = MaterialTheme.typography.titleMedium,
-                color = EchoColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(Modifier.height(18.dp))
-
-        // Timeline Slider
-        Slider(
-            value = displayPos.toFloat().coerceIn(0f, duration.toFloat()),
-            onValueChange = { newVal ->
-                isScrubbing = true
-                scrubPositionMs = newVal.toLong()
-            },
-            onValueChangeFinished = {
-                onSeekTo(scrubPositionMs)
-                positionMs = scrubPositionMs
-                isScrubbing = false
-            },
-            valueRange = 0f..duration.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = EchoColors.AccentGreen,
-                activeTrackColor = EchoColors.AccentGreen,
-                inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-            )
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+                }
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = FormatUtils.formatTrackClock(displayPos),
-                style = MaterialTheme.typography.labelMedium,
-                color = EchoColors.TextSecondary
-            )
-            Text(
-                text = FormatUtils.formatTrackClock(playerState.durationMs),
-                style = MaterialTheme.typography.labelMedium,
-                color = EchoColors.TextSecondary
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // Live threshold tracking status pill
-        TrackingStatusPill(playerState = playerState, liveAccumulatedMs = liveAccumulated)
-
-        Spacer(Modifier.height(22.dp))
-
-        // Transport Controls
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onToggleShuffle) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Shuffle",
-                    tint = if (playerState.shuffleEnabled) EchoColors.AccentGreen else EchoColors.TextSecondary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Close player",
+                        tint = EchoColors.TextPrimary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Text(
+                    text = "PLAYING OFFLINE",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EchoColors.AccentMint,
+                    fontWeight = FontWeight.Bold
                 )
+                IconButton(
+                    onClick = {
+                        onStop()
+                        onDismiss()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop playback",
+                        tint = EchoColors.TextSecondary
+                    )
+                }
             }
 
-            IconButton(onClick = onPrevious, modifier = Modifier.size(52.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = EchoColors.TextPrimary,
-                    modifier = Modifier.size(36.dp)
-                )
-            }
+            Spacer(Modifier.weight(1f))
 
             Box(
                 modifier = Modifier
-                    .size(70.dp)
-                    .clip(CircleShape)
-                    .background(EchoColors.AccentGreen)
-                    .clickable(onClick = onTogglePlayPause),
-                contentAlignment = Alignment.Center
+                    .scale(artScale)
+                    .shadow(24.dp, RoundedCornerShape(26.dp), ambientColor = animatedBackdrop, spotColor = animatedBackdrop)
             ) {
-                Icon(
-                    imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = "Play or Pause",
-                    tint = Color(0xFF041209),
-                    modifier = Modifier.size(38.dp)
+                LocalArtImage(uri = playerState.albumArtUri, sizeDp = 268, cornerRadiusDp = 26)
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = playerState.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = EchoColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        append(playerState.artist)
+                        if (playerState.album.isNotBlank()) {
+                            append(" • ")
+                            append(playerState.album)
+                        }
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EchoColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            IconButton(onClick = onNext, modifier = Modifier.size(52.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Next",
-                    tint = EchoColors.TextPrimary,
-                    modifier = Modifier.size(36.dp)
+            Spacer(Modifier.height(16.dp))
+
+            Slider(
+                value = displayPos.toFloat().coerceIn(0f, duration.toFloat()),
+                onValueChange = { newVal ->
+                    isScrubbing = true
+                    scrubPositionMs = newVal.toLong()
+                },
+                onValueChangeFinished = {
+                    onSeekTo(scrubPositionMs)
+                    positionMs = scrubPositionMs
+                    isScrubbing = false
+                },
+                valueRange = 0f..duration.toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = EchoColors.AccentGreen,
+                    activeTrackColor = EchoColors.AccentGreen,
+                    inactiveTrackColor = EchoColors.TextPrimary.copy(alpha = 0.2f)
+                )
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = FormatUtils.formatTrackClock(displayPos),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EchoColors.TextSecondary
+                )
+                Text(
+                    text = FormatUtils.formatTrackClock(playerState.durationMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EchoColors.TextSecondary
                 )
             }
 
-            IconButton(onClick = onCycleRepeat) {
-                val (icon, tint) = when (playerState.repeatMode) {
-                    Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to EchoColors.AccentGreen
-                    Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to EchoColors.AccentGreen
-                    else -> Icons.Rounded.Repeat to EchoColors.TextSecondary
+            Spacer(Modifier.height(12.dp))
+
+            TrackingStatusPill(playerState = playerState, liveAccumulatedMs = liveAccumulated)
+
+            Spacer(Modifier.height(22.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (playerState.shuffleEnabled) EchoColors.AccentGreen else EchoColors.TextSecondary
+                    )
                 }
-                Icon(imageVector = icon, contentDescription = "Repeat", tint = tint)
-            }
-        }
 
-        Spacer(Modifier.weight(1f))
+                IconButton(onClick = onPrevious, modifier = Modifier.size(52.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = EchoColors.TextPrimary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(EchoColors.AccentGreen)
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "Play or Pause",
+                        tint = EchoColors.OnAccent,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+
+                IconButton(onClick = onNext, modifier = Modifier.size(52.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next",
+                        tint = EchoColors.TextPrimary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                IconButton(onClick = onCycleRepeat) {
+                    val (icon, tint) = when (playerState.repeatMode) {
+                        Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to EchoColors.AccentGreen
+                        Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to EchoColors.AccentGreen
+                        else -> Icons.Rounded.Repeat to EchoColors.TextSecondary
+                    }
+                    Icon(imageVector = icon, contentDescription = "Repeat", tint = tint)
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+        }
     }
 }
 
@@ -398,7 +485,7 @@ private fun TrackingStatusPill(playerState: BuiltInPlayerState, liveAccumulatedM
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (playerState.isRecorded) Icons.Rounded.CheckCircle else Icons.Rounded.Timer,
+            imageVector = if (isRecordedNow) Icons.Rounded.CheckCircle else Icons.Rounded.Timer,
             contentDescription = null,
             tint = accent,
             modifier = Modifier.size(16.dp)
@@ -411,4 +498,51 @@ private fun TrackingStatusPill(playerState: BuiltInPlayerState, liveAccumulatedM
             fontWeight = FontWeight.SemiBold
         )
     }
+}
+
+private suspend fun extractBackdropTint(context: Context, uri: Uri): Color? = withContext(Dispatchers.IO) {
+    runCatching {
+        val rawBitmap: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { context.contentResolver.loadThumbnail(uri, Size(48, 48), null) }.getOrNull()
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }
+        val bmp = rawBitmap ?: return@runCatching null
+        try {
+            val scaled = Bitmap.createScaledBitmap(bmp, 16, 16, true)
+            try {
+                val pixels = IntArray(256)
+                scaled.getPixels(pixels, 0, 16, 0, 0, 16, 16)
+                var rSum = 0L
+                var gSum = 0L
+                var bSum = 0L
+                var count = 0
+                for (px in pixels) {
+                    val r = android.graphics.Color.red(px)
+                    val g = android.graphics.Color.green(px)
+                    val b = android.graphics.Color.blue(px)
+                    val maxC = maxOf(r, g, b)
+                    val minC = minOf(r, g, b)
+                    // Favor colorful non-dark/non-white pixels
+                    if (maxC > 40 && minC < 220) {
+                        rSum += r
+                        gSum += g
+                        bSum += b
+                        count++
+                    }
+                }
+                if (count == 0) return@runCatching null
+                Color(
+                    red = (rSum / count) / 255f,
+                    green = (gSum / count) / 255f,
+                    blue = (bSum / count) / 255f,
+                    alpha = 0.42f
+                )
+            } finally {
+                if (scaled !== bmp) scaled.recycle()
+            }
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
 }

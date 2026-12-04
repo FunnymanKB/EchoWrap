@@ -27,6 +27,16 @@ interface TrackDao {
     @Query("UPDATE tracks SET art_path = :artPath WHERE track_key = :trackKey")
     suspend fun updateArtPath(trackKey: String, artPath: String?)
 
+    @Query(
+        """
+        UPDATE tracks
+        SET genre = CASE WHEN genre = '' AND :genre != '' THEN :genre ELSE genre END,
+            release_year = CASE WHEN release_year <= 0 AND :releaseYear > 0 THEN :releaseYear ELSE release_year END
+        WHERE track_key = :trackKey
+        """
+    )
+    suspend fun enrichAudioTags(trackKey: String, genre: String, releaseYear: Int)
+
     @Query("UPDATE tracks SET art_path = NULL WHERE art_path LIKE '%/art_cache/%'")
     suspend fun clearLegacyArtPaths()
 

@@ -2,6 +2,8 @@ package com.echowrap.app.util
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import java.io.File
 import java.io.FileOutputStream
@@ -10,12 +12,14 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Caches downscaled album artwork once per track/album key and provides fast
- * pixel signatures to reject stale bitmaps carried over during track switches.
+ * Caches downscaled album artwork and user-picked offline artist photos,
+ * using SHA-256 hex filenames and canonical directory boundary checks.
  */
 object ArtCache {
     private const val MAX_DIMENSION_PX = 512
     private const val CACHE_DIR_NAME = "art_cache_v2"
+    private const val ARTIST_PHOTO_DIR_NAME = "artist_photos"
+    private const val MAX_UPLOAD_BYTES = 15 * 1024 * 1024
     private val GENERIC_ALBUMS = setOf("", "unknown", "unknown album", "single")
 
     fun migrateLegacyCacheIfNeeded(context: Context): Boolean {
@@ -35,7 +39,7 @@ object ArtCache {
         return try {
             val pixels = IntArray(256)
             sample.getPixels(pixels, 0, 16, 0, 0, 16, 16)
-            var hash = -3750763034362895579L // FNV-1a 64-bit offset
+            var hash = -3750763034362895579L
             for (px in pixels) {
                 hash = hash xor px.toLong()
                 hash *= 1099511628211L
@@ -64,8 +68,60 @@ object ArtCache {
             "${artist.trim().lowercase()}|title|${title.trim().lowercase()}"
         }
         val hash = sha256Short(keySource)
-        val dir = File(context.filesDir, CACHE_DIR_NAME).apply { if (!exists()) mkdirs() }
-        val target = File(dir, "$hash.webp")
+        return writeWebpToSubdir(context, CACHE_DIR_NAME, "$hash.webp", bitmap, overwrite)
+    }
+
+    fun saveArtistPhotoFromUri(
+        context: Context,
+        canonicalArtistKey: String,
+        imageUri: Uri
+    ): String? {
+        val bytes = context.contentResolver.openInputStream(imageUri)?.use { input ->
+            val buf = ByteArray(8192)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > MAX_UPLOAD_BYTES) return null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null
+
+        val decoded = decodeSampledBitmap(bytes, MAX_DIMENSION_PX) ?: return null
+        return try {
+            val hash = sha256Short("artist|${canonicalArtistKey.trim().lowercase()}")
+            writeWebpToSubdir(context, ARTIST_PHOTO_DIR_NAME, "$hash.webp", decoded, overwrite = true)
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    fun decodeSampledBitmap(bytes: ByteArray, targetSizePx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > targetSizePx * 2 ||
+            bounds.outHeight / sampleSize > targetSizePx * 2
+        ) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun writeWebpToSubdir(
+        context: Context,
+        dirName: String,
+        fileName: String,
+        bitmap: Bitmap,
+        overwrite: Boolean
+    ): String? {
+        val dir = File(context.filesDir, dirName).apply { if (!exists()) mkdirs() }
+        val target = File(dir, fileName)
         if (!target.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
             return null
         }
@@ -82,7 +138,7 @@ object ArtCache {
                     @Suppress("DEPRECATION")
                     Bitmap.CompressFormat.WEBP
                 }
-                scaled.compress(format, 82, out)
+                scaled.compress(format, 84, out)
             }
             target.absolutePath
         } catch (_: Exception) {
