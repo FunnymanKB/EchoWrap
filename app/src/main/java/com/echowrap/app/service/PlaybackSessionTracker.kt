@@ -214,7 +214,7 @@ class PlaybackSessionTracker(
         if (positionMs >= 0L) {
             // Assist recovery if player advanced further than elapsed callbacks caught
             if (isPlaying && positionMs > current.lastPositionMs) {
-                recoverFromPosition(current, positionMs, wallNow)
+                recoverFromPosition(current, positionMs, elapsedNow, wallNow)
             }
             current.lastPositionMs = positionMs
         }
@@ -327,20 +327,26 @@ class PlaybackSessionTracker(
             session.segmentStartElapsedMs = null
         }
         if (positionMs >= 0L) {
-            recoverFromPosition(session, positionMs, wallNow)
+            recoverFromPosition(session, positionMs, elapsedNow, wallNow)
             session.lastPositionMs = positionMs
         }
     }
 
-    private fun recoverFromPosition(session: ActiveSession, positionMs: Long, wallNow: Long) {
-        if (session.startPositionMs <= 5_000L && positionMs > session.accumulatedPlayMs) {
+    private fun recoverFromPosition(
+        session: ActiveSession,
+        positionMs: Long,
+        elapsedNow: Long,
+        wallNow: Long
+    ) {
+        if (session.startPositionMs <= 5_000L) {
+            val currentTotal = currentAccumulatedMs(session, elapsedNow)
             val posDelta = (positionMs - session.startPositionMs).coerceAtLeast(0L)
             val wallElapsed = (wallNow - session.startedAtWallMs).coerceAtLeast(0L)
+            val cap = if (session.durationMs > 0L) session.durationMs else MAX_UNKNOWN_DURATION_PLAY_MS
             // Only recover up to real wall-clock elapsed time so scrubbing cannot fake listens
-            val safeRecovered = min(posDelta, wallElapsed)
-            if (safeRecovered > session.accumulatedPlayMs) {
-                val cap = if (session.durationMs > 0L) session.durationMs else MAX_UNKNOWN_DURATION_PLAY_MS
-                session.accumulatedPlayMs = min(safeRecovered, cap)
+            val safeRecovered = min(min(posDelta, wallElapsed), cap)
+            if (safeRecovered > currentTotal) {
+                session.accumulatedPlayMs += (safeRecovered - currentTotal)
             }
         }
     }
