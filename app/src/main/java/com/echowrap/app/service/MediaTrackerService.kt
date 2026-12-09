@@ -14,21 +14,30 @@ import com.echowrap.app.data.prefs.TrackerConfig
 import com.echowrap.app.data.repo.NowPlayingSnapshot
 import com.echowrap.app.data.repo.TrackingRepository
 import com.echowrap.app.util.ArtCache
+import com.echowrap.app.util.TagCleaner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Event-driven MediaSession listener.
- * Uses zero polling, zero wake locks, and zero timers: Android wakes this service
- * only when a media session's state or metadata changes.
+ * Uses zero polling loops: Android wakes this service only on MediaSession events,
+ * and a single cancellable coroutine wakes once at the threshold/full-listen boundary while playing.
  */
 class MediaTrackerService : NotificationListenerService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dbMutex = Mutex()
     private val tracker = PlaybackSessionTracker(
         elapsedClock = { SystemClock.elapsedRealtime() },
         wallClock = { System.currentTimeMillis() }
@@ -42,6 +51,7 @@ class MediaTrackerService : NotificationListenerService() {
     private val registeredCallbacks =
         mutableMapOf<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
     private var activeControllerPackage: String? = null
+    private var thresholdJob: Job? = null
 
     private var lastMetaKey: String? = null
     private var lastMetaAlbum: String? = null
@@ -64,10 +74,11 @@ class MediaTrackerService : NotificationListenerService() {
                 val wasEnabled = currentConfig.trackingEnabled
                 currentConfig = cfg
                 if (wasEnabled && !cfg.trackingEnabled) {
-                    val completed = synchronized(trackerLock) {
-                        tracker.flushActiveSession(cfg)
+                    thresholdJob?.cancel()
+                    val action = synchronized(trackerLock) {
+                        tracker.flushActiveSession(cfg, allowResumeLater = false)
                     }
-                    persistCompleted(completed)
+                    dispatchAction(action)
                     app.repository.updateNowPlaying(null)
                 }
             }
@@ -76,6 +87,7 @@ class MediaTrackerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        _isConnected.value = true
         val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
         sessionManager = manager
         val component = ComponentName(this, MediaTrackerService::class.java)
@@ -83,26 +95,30 @@ class MediaTrackerService : NotificationListenerService() {
             manager.addOnActiveSessionsChangedListener(sessionsChangedListener, component)
             syncControllers(manager.getActiveSessions(component))
         } catch (_: SecurityException) {
-            // Permission revoked mid-flight
+            _isConnected.value = false
         }
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        _isConnected.value = false
+        thresholdJob?.cancel()
         cleanupSessions()
-        val completed = synchronized(trackerLock) {
-            tracker.flushActiveSession(currentConfig)
+        val action = synchronized(trackerLock) {
+            tracker.flushActiveSession(currentConfig, allowResumeLater = true)
         }
-        persistCompleted(completed)
+        dispatchAction(action)
         (application as EchoWrapApp).repository.updateNowPlaying(null)
     }
 
     override fun onDestroy() {
+        _isConnected.value = false
+        thresholdJob?.cancel()
         cleanupSessions()
-        val completed = synchronized(trackerLock) {
-            tracker.flushActiveSession(currentConfig)
+        val action = synchronized(trackerLock) {
+            tracker.flushActiveSession(currentConfig, allowResumeLater = true)
         }
-        persistCompleted(completed)
+        dispatchAction(action)
         scope.cancel()
         super.onDestroy()
     }
@@ -146,18 +162,17 @@ class MediaTrackerService : NotificationListenerService() {
                     registeredCallbacks[token] = controller to callback
                     runCatching { controller.registerCallback(callback) }
                 }
-                // Always evaluate current state in case active player paused or another took over
                 handleControllerEvent(controller)
             }
         }
 
-        // If the currently tracked player disappeared completely, flush its session
         val currentPkg = activeControllerPackage
         if (currentPkg != null && controllers.none { it.packageName == currentPkg }) {
-            val completed = synchronized(trackerLock) {
-                tracker.flushActiveSession(currentConfig)
+            thresholdJob?.cancel()
+            val action = synchronized(trackerLock) {
+                tracker.flushActiveSession(currentConfig, allowResumeLater = true)
             }
-            persistCompleted(completed)
+            dispatchAction(action)
             activeControllerPackage = null
             (application as EchoWrapApp).repository.updateNowPlaying(null)
         }
@@ -176,10 +191,11 @@ class MediaTrackerService : NotificationListenerService() {
             override fun onSessionDestroyed() {
                 val pkg = controller.packageName
                 if (pkg == activeControllerPackage) {
-                    val completed = synchronized(trackerLock) {
-                        tracker.flushActiveSession(currentConfig)
+                    thresholdJob?.cancel()
+                    val action = synchronized(trackerLock) {
+                        tracker.flushActiveSession(currentConfig, allowResumeLater = true)
                     }
-                    persistCompleted(completed)
+                    dispatchAction(action)
                     activeControllerPackage = null
                     (application as EchoWrapApp).repository.updateNowPlaying(null)
                 }
@@ -189,16 +205,14 @@ class MediaTrackerService : NotificationListenerService() {
 
     private fun handleControllerEvent(controller: MediaController) {
         val pkg = controller.packageName ?: return
-        if (pkg == applicationContext.packageName) {
-            return
-        }
+        if (pkg == applicationContext.packageName) return
+
         val app = application as EchoWrapApp
         val cfg = currentConfig
 
         if (pkg !in cfg.discoveredPackages) {
             scope.launch { app.preferences.recordDiscoveredPackage(pkg) }
         }
-
         if (!cfg.shouldTrackPackage(pkg)) {
             return
         }
@@ -211,16 +225,16 @@ class MediaTrackerService : NotificationListenerService() {
         val positionMs = state?.position ?: 0L
         val meta = runCatching { controller.metadata }.getOrNull()
 
-        // Ignore idle background controllers when another active player is playing
         if (!isPlaying && activeControllerPackage != null && activeControllerPackage != pkg) {
             return
         }
 
         if (isStopped && activeControllerPackage == pkg) {
-            val completed = synchronized(trackerLock) {
-                tracker.flushActiveSession(cfg)
+            thresholdJob?.cancel()
+            val action = synchronized(trackerLock) {
+                tracker.flushActiveSession(cfg, allowResumeLater = true)
             }
-            persistCompleted(completed)
+            dispatchAction(action)
             activeControllerPackage = null
             app.repository.updateNowPlaying(null)
             return
@@ -235,7 +249,7 @@ class MediaTrackerService : NotificationListenerService() {
             activeControllerPackage = pkg
         }
 
-        val completed = synchronized(trackerLock) {
+        val actions = synchronized(trackerLock) {
             tracker.onMetadataOrPlaybackUpdate(
                 sourcePackage = pkg,
                 metadata = snapshot,
@@ -244,18 +258,63 @@ class MediaTrackerService : NotificationListenerService() {
                 config = cfg
             )
         }
-        persistCompleted(completed)
+        actions.forEach { dispatchAction(it) }
+        rescheduleThresholdWake()
+        publishNowPlaying(app, snapshot, pkg, isPlaying)
+    }
 
-        if (snapshot != null && snapshot.title.isNotBlank()) {
+    private fun rescheduleThresholdWake() {
+        thresholdJob?.cancel()
+        val delayMs = synchronized(trackerLock) {
+            tracker.nextWakeDelayMs(currentConfig)
+        } ?: return
+
+        thresholdJob = scope.launch {
+            delay(delayMs)
+            val action = synchronized(trackerLock) {
+                tracker.evaluateThresholdTick(currentConfig)
+            }
+            dispatchAction(action)
+            rescheduleThresholdWake()
+        }
+    }
+
+    private fun publishNowPlaying(
+        app: EchoWrapApp,
+        snapshot: TrackMetadataSnapshot?,
+        pkg: String,
+        isPlaying: Boolean
+    ) {
+        val progress = synchronized(trackerLock) {
+            tracker.currentProgressSnapshot(currentConfig)
+        }
+        if (progress != null) {
             app.repository.updateNowPlaying(
                 NowPlayingSnapshot(
-                    title = snapshot.title,
-                    artist = snapshot.artist.ifBlank { "Unknown Artist" },
-                    album = snapshot.album,
+                    title = progress.title,
+                    artist = progress.artist,
+                    album = progress.album,
+                    sourcePackage = progress.sourcePackage,
+                    isPlaying = progress.isPlaying,
+                    artPath = progress.artPath,
+                    durationMs = progress.durationMs,
+                    accumulatedMs = progress.accumulatedMs,
+                    thresholdMs = progress.thresholdMs,
+                    isRecorded = progress.isRecorded,
+                    isFullListen = progress.isFullListen
+                )
+            )
+        } else if (snapshot != null && snapshot.title.isNotBlank()) {
+            app.repository.updateNowPlaying(
+                NowPlayingSnapshot(
+                    title = TagCleaner.cleanTitle(snapshot.title),
+                    artist = TagCleaner.cleanArtist(snapshot.artist),
+                    album = TagCleaner.cleanAlbum(snapshot.album),
                     sourcePackage = pkg,
                     isPlaying = isPlaying,
                     artPath = snapshot.artPath,
-                    durationMs = snapshot.durationMs
+                    durationMs = snapshot.durationMs,
+                    thresholdMs = PlaybackSessionTracker.computeThresholdMs(snapshot.durationMs, currentConfig)
                 )
             )
         } else if (!isPlaying && activeControllerPackage == pkg) {
@@ -268,18 +327,20 @@ class MediaTrackerService : NotificationListenerService() {
         meta: MediaMetadata,
         app: EchoWrapApp
     ): TrackMetadataSnapshot {
-        val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE)
+        val rawTitle = meta.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: ""
-        val artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
+        val rawArtist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: meta.getString(MediaMetadata.METADATA_KEY_AUTHOR)
             ?: ""
-        val album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        val rawAlbum = meta.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         val durationMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
 
-        val cleanArtist = artist.trim().ifEmpty { "Unknown Artist" }
-        val trackKey = if (title.isNotBlank()) TrackingRepository.buildTrackKey(cleanArtist, title) else ""
+        val title = TagCleaner.cleanTitle(rawTitle)
+        val artist = TagCleaner.cleanArtist(rawArtist)
+        val album = TagCleaner.cleanAlbum(rawAlbum)
+        val trackKey = if (title.isNotBlank()) TrackingRepository.buildTrackKey(artist, title) else ""
 
         val bitmap = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
@@ -301,7 +362,7 @@ class MediaTrackerService : NotificationListenerService() {
             if (!isStaleCarryOver) {
                 val shouldOverwrite = !isNewTrack && sig != null && sig != lastArtSignature
                 artPath = app.repository.cacheArtwork(
-                    artist = cleanArtist,
+                    artist = artist,
                     album = album,
                     title = title,
                     bitmap = bitmap,
@@ -309,7 +370,7 @@ class MediaTrackerService : NotificationListenerService() {
                 )
                 if (shouldOverwrite && artPath != null) {
                     scope.launch {
-                        app.repository.updateTrackArtwork(cleanArtist, title, artPath)
+                        app.repository.updateTrackArtwork(artist, title, artPath)
                     }
                 }
                 if (sig != null) {
@@ -338,33 +399,80 @@ class MediaTrackerService : NotificationListenerService() {
         ) {
             return true
         }
-        val artistLooksLikeDomain = Regex("^[a-z0-9.-]+\\.[a-z]{2,}$").matches(artistLower) ||
+        return Regex("^[a-z0-9.-]+\\.[a-z]{2,}$").matches(artistLower) ||
             artistLower.startsWith("http://") ||
             artistLower.startsWith("https://")
-        return artistLooksLikeDomain
     }
 
-    private fun persistCompleted(completed: CompletedPlay?) {
-        if (completed == null) return
+    private fun dispatchAction(action: MonitorAction?) {
+        if (action == null) return
         val app = application as EchoWrapApp
         val cfg = currentConfig
         scope.launch {
-            app.repository.recordPlay(
-                title = completed.title,
-                artist = completed.artist,
-                album = completed.album,
-                durationMs = completed.durationMs,
-                artPath = completed.artPath,
-                startedAtMs = completed.startedAtMs,
-                listenedMs = completed.listenedMs,
-                status = completed.status,
-                sourcePackage = completed.sourcePackage,
-                config = cfg
-            )
+            dbMutex.withLock {
+                when (action) {
+                    is MonitorAction.InsertPlay -> {
+                        val id = app.repository.insertTrackedPlay(
+                            title = action.title,
+                            artist = action.artist,
+                            album = action.album,
+                            durationMs = action.durationMs,
+                            artPath = action.artPath,
+                            startedAtMs = action.startedAtMs,
+                            listenedMs = action.listenedMs,
+                            status = action.status,
+                            sourcePackage = action.sourcePackage,
+                            config = cfg
+                        )
+                        if (id != null) {
+                            synchronized(trackerLock) {
+                                tracker.setRecordedEventId(id)
+                            }
+                        }
+                    }
+                    is MonitorAction.UpdatePlay -> {
+                        app.repository.updateTrackedPlayProgress(
+                            eventId = action.eventId,
+                            listenedMs = action.listenedMs,
+                            durationMs = action.durationMs,
+                            status = action.status
+                        )
+                    }
+                }
+            }
+            val progress = synchronized(trackerLock) {
+                tracker.currentProgressSnapshot(cfg)
+            }
+            if (progress != null) {
+                app.repository.updateNowPlaying(
+                    NowPlayingSnapshot(
+                        title = progress.title,
+                        artist = progress.artist,
+                        album = progress.album,
+                        sourcePackage = progress.sourcePackage,
+                        isPlaying = progress.isPlaying,
+                        artPath = progress.artPath,
+                        durationMs = progress.durationMs,
+                        accumulatedMs = progress.accumulatedMs,
+                        thresholdMs = progress.thresholdMs,
+                        isRecorded = progress.isRecorded,
+                        isFullListen = progress.isFullListen
+                    )
+                )
+            }
         }
     }
 
     companion object {
+        private val _isConnected = MutableStateFlow(false)
+        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        fun requestServiceRebind(context: Context) {
+            runCatching {
+                requestRebind(ComponentName(context, MediaTrackerService::class.java))
+            }
+        }
+
         private val BROWSER_PACKAGES = setOf(
             "com.brave.browser",
             "com.android.chrome",

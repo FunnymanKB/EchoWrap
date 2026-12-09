@@ -19,16 +19,9 @@ import com.echowrap.app.data.prefs.AccentPreset
 import com.echowrap.app.data.prefs.ThemePreset
 import com.echowrap.app.data.prefs.TrackerConfig
 import com.echowrap.app.data.repo.NowPlayingSnapshot
-import com.echowrap.app.data.repo.TrackingRepository
-import com.echowrap.app.player.AudioFolderInfo
-import com.echowrap.app.player.BuiltInPlayerState
-import com.echowrap.app.player.LocalSong
-import com.echowrap.app.util.ArtCache
+import com.echowrap.app.service.MediaTrackerService
+import com.echowrap.app.service.MonitorKeepAliveService
 import com.echowrap.app.util.WrappedCardExporter
-import com.echowrap.app.wrapped.ArtistClusterEngine
-import com.echowrap.app.wrapped.ArtistHierarchyNode
-import com.echowrap.app.wrapped.ArtistMergeSuggestion
-import com.echowrap.app.wrapped.ArtistTrackContribution
 import com.echowrap.app.wrapped.WrappedPeriod
 import com.echowrap.app.wrapped.WrappedReport
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +42,8 @@ import java.time.ZoneId
 @Immutable
 data class SystemStatus(
     val notificationAccessGranted: Boolean = false,
-    val ignoringBatteryOptimizations: Boolean = false
+    val ignoringBatteryOptimizations: Boolean = false,
+    val listenerConnected: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -57,11 +51,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = app.preferences
     private val repo = app.repository
     private val wrappedEngine = app.wrappedEngine
-    private val localMusicRepo = app.localMusicRepository
-    private val playerManager = app.playerManager
 
     val nowPlaying: StateFlow<NowPlayingSnapshot?> = repo.nowPlaying
-    val builtInPlayerState: StateFlow<BuiltInPlayerState> = playerManager.playerState
 
     val recentPlays: StateFlow<List<RecentPlayRow>> = repo.observeRecentPlays(80)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -91,8 +82,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingWrapped = MutableStateFlow(false)
     val isLoadingWrapped: StateFlow<Boolean> = _isLoadingWrapped.asStateFlow()
 
-    private val _systemStatus = MutableStateFlow(SystemStatus())
-    val systemStatus: StateFlow<SystemStatus> = _systemStatus.asStateFlow()
+    private val _permissionSnapshot = MutableStateFlow(Pair(false, false))
+    val systemStatus: StateFlow<SystemStatus> = combine(
+        _permissionSnapshot,
+        MediaTrackerService.isConnected
+    ) { (notifGranted, ignoringBattery), connected ->
+        SystemStatus(
+            notificationAccessGranted = notifGranted,
+            ignoringBatteryOptimizations = ignoringBattery,
+            listenerConnected = connected
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SystemStatus())
 
     private val _installedMusicPackages = MutableStateFlow<Set<String>>(emptySet())
     val installedMusicPackages: StateFlow<Set<String>> = _installedMusicPackages.asStateFlow()
@@ -100,70 +100,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private val _localSongs = MutableStateFlow<List<LocalSong>>(emptyList())
-    val localSongs: StateFlow<List<LocalSong>> = _localSongs.asStateFlow()
-
-    private val _allFolders = MutableStateFlow<List<AudioFolderInfo>>(emptyList())
-    val allFolders: StateFlow<List<AudioFolderInfo>> = _allFolders.asStateFlow()
-
-    private val _hasAudioPermission = MutableStateFlow(localMusicRepo.hasAudioPermission())
-    val hasAudioPermission: StateFlow<Boolean> = _hasAudioPermission.asStateFlow()
-
-    private val _isScanningSongs = MutableStateFlow(false)
-    val isScanningSongs: StateFlow<Boolean> = _isScanningSongs.asStateFlow()
-
-    val artistHierarchyData: StateFlow<Pair<List<ArtistHierarchyNode>, List<ArtistMergeSuggestion>>> =
-        combine(_localSongs, recentPlays, config) { songs, _, cfg ->
-            withContext(Dispatchers.IO) {
-                val stats = app.database.playEventDao().getTrackWrappedStatsInRange(0L, Long.MAX_VALUE)
-                val contribByKey = linkedMapOf<String, ArtistTrackContribution>()
-
-                for (row in stats) {
-                    val key = TrackingRepository.buildTrackKey(row.artist, row.title)
-                    contribByKey[key] = ArtistTrackContribution(
-                        trackKey = key,
-                        rawArtistField = row.artist,
-                        playCount = row.playCount,
-                        totalListenedMs = row.totalListenedMs,
-                        artPath = row.artPath
-                    )
-                }
-                for (song in songs) {
-                    val key = TrackingRepository.buildTrackKey(song.artist, song.title)
-                    if (key !in contribByKey) {
-                        contribByKey[key] = ArtistTrackContribution(
-                            trackKey = key,
-                            rawArtistField = song.artist,
-                            playCount = 0,
-                            totalListenedMs = 0L,
-                            artPath = null
-                        )
-                    }
-                }
-                ArtistClusterEngine.buildHierarchy(
-                    contributions = contribByKey.values.toList(),
-                    userAliases = cfg.artistAliases,
-                    artistPhotos = cfg.artistPhotos
-                )
-            }
-        }.stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5_000),
-            emptyList<ArtistHierarchyNode>() to emptyList()
-        )
-
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repo.migrateLegacyArtIfNeeded()
         }
-        playerManager.connect()
         refreshSystemStatus()
-        refreshAudioLibrary()
         discoverInstalledMusicApps()
         loadWrapped(WrappedPeriod.THIS_YEAR)
     }
-
-    fun requiredAudioPermission(): String = localMusicRepo.requiredAudioPermission()
 
     fun refreshSystemStatus() {
         val ctx = getApplication<Application>()
@@ -172,28 +116,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val ignoringBattery = pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+        _permissionSnapshot.value = hasNotifAccess to ignoringBattery
 
-        _systemStatus.value = SystemStatus(
-            notificationAccessGranted = hasNotifAccess,
-            ignoringBatteryOptimizations = ignoringBattery
-        )
-    }
-
-    fun refreshAudioLibrary() {
-        val granted = localMusicRepo.hasAudioPermission()
-        _hasAudioPermission.value = granted
-        if (!granted) return
-        viewModelScope.launch {
-            _isScanningSongs.value = true
-            try {
+        if (hasNotifAccess) {
+            if (!MediaTrackerService.isConnected.value) {
+                MediaTrackerService.requestServiceRebind(ctx)
+            }
+            viewModelScope.launch {
                 val cfg = prefs.configFlow.first()
-                val res = localMusicRepo.scanLibrary(cfg)
-                _localSongs.value = res.songs
-                _allFolders.value = res.allFolders
-            } finally {
-                _isScanningSongs.value = false
+                if (cfg.trackingEnabled && cfg.keepAliveMonitor) {
+                    MonitorKeepAliveService.start(ctx)
+                } else {
+                    MonitorKeepAliveService.stop(ctx)
+                }
             }
         }
+    }
+
+    fun reconnectMonitor() {
+        val ctx = getApplication<Application>()
+        val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(ctx)
+        if (ctx.packageName !in enabledPackages) {
+            _statusMessage.value = "Please enable Notification Access first."
+            return
+        }
+        MediaTrackerService.requestServiceRebind(ctx)
+        viewModelScope.launch {
+            val cfg = prefs.configFlow.first()
+            if (cfg.trackingEnabled && cfg.keepAliveMonitor) {
+                MonitorKeepAliveService.start(ctx)
+            }
+        }
+        _statusMessage.value = "Requested listener reconnect."
     }
 
     private fun discoverInstalledMusicApps() {
@@ -217,41 +171,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playSongs(songs: List<LocalSong>, startIndex: Int, shuffle: Boolean = false) {
-        playerManager.playQueue(songs, startIndex, shuffle)
-    }
-
-    fun playTopSongsFromWrapped() {
-        val report = _wrappedReport.value ?: return
-        val songs = _localSongs.value
-        if (songs.isEmpty()) {
-            _statusMessage.value = "Grant audio access in Library to play your Top Songs."
-            return
-        }
-        val byKey = songs.associateBy { TrackingRepository.buildTrackKey(it.artist, it.title) }
-        val byTitle = songs.associateBy { it.title.trim().lowercase() }
-        val matched = report.topTracks.mapNotNull { row ->
-            byKey[TrackingRepository.buildTrackKey(row.artist, row.title)]
-                ?: byTitle[row.title.trim().lowercase()]
-        }.distinctBy { it.id }
-
-        if (matched.isEmpty()) {
-            _statusMessage.value = "Top tracks weren't found in your enabled folders."
-            return
-        }
-        playerManager.playQueue(matched, 0, shuffle = false)
-        _statusMessage.value = "Playing Your Top Songs (${matched.size} tracks)."
-    }
-
-    fun toggleBuiltInPlayPause() = playerManager.togglePlayPause()
-    fun stopBuiltInPlayback() = playerManager.stopPlayback()
-    fun seekBuiltInTo(positionMs: Long) = playerManager.seekTo(positionMs)
-    fun skipBuiltInNext() = playerManager.skipNext()
-    fun skipBuiltInPrevious() = playerManager.skipPrevious()
-    fun toggleBuiltInShuffle() = playerManager.toggleShuffle()
-    fun cycleBuiltInRepeat() = playerManager.cycleRepeatMode()
-    fun currentBuiltInPositionMs(): Long = playerManager.currentPositionMs()
-
     fun completeOnboarding(name: String) {
         viewModelScope.launch { prefs.completeOnboarding(name) }
     }
@@ -272,59 +191,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefs.setAccentPreset(preset) }
     }
 
-    fun toggleFolderIncluded(folderPath: String, included: Boolean) {
-        viewModelScope.launch {
-            val allPaths = _allFolders.value.map { it.folderPath }
-            prefs.setFolderIncluded(folderPath, included, allPaths)
-            refreshAudioLibrary()
-        }
-    }
-
-    fun resetFolderFilters() {
-        viewModelScope.launch {
-            prefs.resetFolderFilters()
-            refreshAudioLibrary()
-            _statusMessage.value = "Folder filters reset (WhatsApp & Recordings excluded)."
-        }
-    }
-
-    fun saveArtistPhoto(canonicalKey: String, imageUri: Uri) {
-        viewModelScope.launch {
-            val savedPath = withContext(Dispatchers.IO) {
-                ArtCache.saveArtistPhotoFromUri(getApplication(), canonicalKey, imageUri)
-            }
-            if (savedPath != null) {
-                prefs.setArtistPhoto(canonicalKey, savedPath)
-                loadWrapped()
-                _statusMessage.value = "Artist photo saved offline."
-            } else {
-                _statusMessage.value = "Could not load selected image."
-            }
-        }
-    }
-
-    fun clearArtistPhoto(canonicalKey: String) {
-        viewModelScope.launch {
-            prefs.setArtistPhoto(canonicalKey, null)
-            loadWrapped()
-        }
-    }
-
-    fun mergeArtistVariant(sourceVariant: String, targetCanonical: String) {
-        viewModelScope.launch {
-            prefs.setArtistAlias(sourceVariant, targetCanonical)
-            loadWrapped()
-            _statusMessage.value = "Merged \"$sourceVariant\" into \"$targetCanonical\"."
-        }
-    }
-
-    fun removeArtistAlias(variantKey: String) {
-        viewModelScope.launch {
-            prefs.removeArtistAlias(variantKey)
-            loadWrapped()
-        }
-    }
-
     fun selectPeriod(period: WrappedPeriod) {
         _selectedPeriod.value = period
         loadWrapped(period)
@@ -335,7 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoadingWrapped.value = true
             try {
                 val cfg = prefs.configFlow.first()
-                _wrappedReport.value = wrappedEngine.generateReport(period, cfg, _localSongs.value)
+                _wrappedReport.value = wrappedEngine.generateReport(period, cfg)
             } finally {
                 _isLoadingWrapped.value = false
             }
@@ -343,7 +209,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTrackingEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefs.setTrackingEnabled(enabled) }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            prefs.setTrackingEnabled(enabled)
+            val cfg = prefs.configFlow.first()
+            if (enabled && cfg.keepAliveMonitor) {
+                MonitorKeepAliveService.start(ctx)
+            } else {
+                MonitorKeepAliveService.stop(ctx)
+            }
+        }
+    }
+
+    fun setKeepAliveMonitor(enabled: Boolean) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            prefs.setKeepAliveMonitor(enabled)
+            val cfg = prefs.configFlow.first()
+            if (enabled && cfg.trackingEnabled) {
+                MonitorKeepAliveService.start(ctx)
+            } else {
+                MonitorKeepAliveService.stop(ctx)
+            }
+        }
     }
 
     fun setMinPlaySeconds(seconds: Int) {

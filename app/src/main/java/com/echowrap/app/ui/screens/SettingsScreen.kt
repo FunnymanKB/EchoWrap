@@ -21,14 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,8 +66,9 @@ fun SettingsScreen(
     onUpdateDisplayName: (String) -> Unit,
     onSelectTheme: (ThemePreset) -> Unit,
     onSelectAccent: (AccentPreset) -> Unit,
-    onRemoveArtistAlias: (String) -> Unit,
     onToggleTracking: (Boolean) -> Unit,
+    onToggleKeepAlive: (Boolean) -> Unit,
+    onReconnectMonitor: () -> Unit,
     onChangeMinSeconds: (Int) -> Unit,
     onChangeMinPercent: (Int) -> Unit,
     onToggleWhitelistOnly: (Boolean) -> Unit,
@@ -108,7 +107,7 @@ fun SettingsScreen(
         item {
             SettingsCard(title = "Your Profile Name") {
                 Text(
-                    text = "Used on your Wrapped opener (\"Buckle up, ${nameDraft.trim().ifEmpty { "Listener" }}\")",
+                    text = "Used on your greeting and Wrapped opener (\"Buckle up, ${nameDraft.trim().ifEmpty { "Listener" }}\")",
                     style = MaterialTheme.typography.bodyMedium,
                     color = EchoColors.TextSecondary
                 )
@@ -204,31 +203,60 @@ fun SettingsScreen(
             }
         }
 
-        if (config.artistAliases.isNotEmpty()) {
-            item {
-                SettingsCard(title = "Merged Artist Aliases") {
-                    config.artistAliases.entries.forEach { (variant, target) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "$variant  ->  $target",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = EchoColors.TextPrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            IconButton(onClick = { onRemoveArtistAlias(variant) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Unmerge",
-                                    tint = EchoColors.AccentCoral
-                                )
-                            }
-                        }
+        item {
+            SettingsCard(title = "24/7 Huawei Background Monitor") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Music Monitoring", style = MaterialTheme.typography.titleMedium, color = EchoColors.TextPrimary)
+                        Text(
+                            "Event-driven MediaSession listener (zero polling)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = EchoColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = config.trackingEnabled,
+                        onCheckedChange = onToggleTracking,
+                        colors = SwitchDefaults.colors(checkedTrackColor = EchoColors.AccentGreen)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Silent Keep-Alive Notification", style = MaterialTheme.typography.titleMedium, color = EchoColors.TextPrimary)
+                        Text(
+                            "Prevents Huawei EMUI from killing the monitor overnight",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = EchoColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = config.keepAliveMonitor,
+                        onCheckedChange = onToggleKeepAlive,
+                        colors = SwitchDefaults.colors(checkedTrackColor = EchoColors.AccentGreen)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (systemStatus.listenerConnected) "Listener Status: Connected" else "Listener Status: Disconnected",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (systemStatus.listenerConnected) EchoColors.AccentMint else EchoColors.AccentCoral
+                    )
+                    TextButton(onClick = onReconnectMonitor) {
+                        Text("Reconnect Now")
                     }
                 }
             }
@@ -237,7 +265,7 @@ fun SettingsScreen(
         item {
             SettingsCard(title = "Minimum Length Rule") {
                 Text(
-                    text = "A song counts once you listen past ${config.minPlaySeconds}s OR ${config.minPlayPercent}% of its duration (whichever comes first).",
+                    text = "Songs are only recorded once you listen past ${config.minPlaySeconds}s OR ${config.minPlayPercent}% of their length (whichever comes first). Pausing never resets progress.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = EchoColors.TextSecondary
                 )
@@ -275,27 +303,7 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsCard(title = "External Player Tracking (Optional)") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Track External Players", style = MaterialTheme.typography.titleMedium, color = EchoColors.TextPrimary)
-                        Text(
-                            "Listen for songs played outside EchoWrap",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = EchoColors.TextSecondary
-                        )
-                    }
-                    Switch(
-                        checked = config.trackingEnabled,
-                        onCheckedChange = onToggleTracking,
-                        colors = SwitchDefaults.colors(checkedTrackColor = EchoColors.AccentGreen)
-                    )
-                }
-
+            SettingsCard(title = "Music Players Filter") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -304,7 +312,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Strict Whitelist Mode", style = MaterialTheme.typography.titleMedium, color = EchoColors.TextPrimary)
                         Text(
-                            "Only track external apps toggled ON below",
+                            "Only monitor apps toggled ON below",
                             style = MaterialTheme.typography.bodyMedium,
                             color = EchoColors.TextSecondary
                         )
@@ -316,45 +324,53 @@ fun SettingsScreen(
                     )
                 }
 
-                allKnownPackages.forEach { pkg ->
-                    val label = remember(pkg) { FormatUtils.resolveAppLabel(context, pkg) }
-                    val tracked = config.shouldTrackPackage(pkg)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(label, style = MaterialTheme.typography.bodyMedium, color = EchoColors.TextPrimary)
-                            Text(
-                                pkg,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = EchoColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                if (allKnownPackages.isEmpty()) {
+                    Text(
+                        text = "Play a song in your music app and it will appear here so you can toggle it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = EchoColors.TextSecondary
+                    )
+                } else {
+                    allKnownPackages.forEach { pkg ->
+                        val label = remember(pkg) { FormatUtils.resolveAppLabel(context, pkg) }
+                        val tracked = config.shouldTrackPackage(pkg)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.bodyMedium, color = EchoColors.TextPrimary)
+                                Text(
+                                    pkg,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = EchoColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = tracked,
+                                onCheckedChange = { onTogglePackage(pkg, it) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = EchoColors.AccentGreen)
                             )
                         }
-                        Switch(
-                            checked = tracked,
-                            onCheckedChange = { onTogglePackage(pkg, it) },
-                            colors = SwitchDefaults.colors(checkedTrackColor = EchoColors.AccentGreen)
-                        )
                     }
                 }
             }
         }
 
         item {
-            SettingsCard(title = "Permissions & Huawei Battery") {
+            SettingsCard(title = "Permissions & Battery") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (systemStatus.notificationAccessGranted) "Notification Access: Granted" else "Notification Access: Optional",
+                        text = if (systemStatus.notificationAccessGranted) "Notification Access: Granted" else "Notification Access: Missing",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (systemStatus.notificationAccessGranted) EchoColors.AccentMint else EchoColors.TextSecondary
+                        color = if (systemStatus.notificationAccessGranted) EchoColors.AccentMint else EchoColors.AccentAmber
                     )
                     TextButton(onClick = onOpenNotificationSettings) {
                         Text("Open")
@@ -409,7 +425,7 @@ fun SettingsScreen(
             }
         }
 
-        item { Spacer(Modifier.height(78.dp)) }
+        item { Spacer(Modifier.height(16.dp)) }
     }
 
     if (showClearDialog) {

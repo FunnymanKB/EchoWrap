@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +47,6 @@ import com.echowrap.app.data.db.TopAlbumRow
 import com.echowrap.app.data.db.TopTrackRow
 import com.echowrap.app.ui.theme.EchoColors
 import com.echowrap.app.util.FormatUtils
-import com.echowrap.app.wrapped.ArtistHierarchyNode
 import com.echowrap.app.wrapped.WrappedPeriod
 import com.echowrap.app.wrapped.WrappedReport
 
@@ -57,8 +57,7 @@ fun WrappedScreen(
     isLoading: Boolean,
     onSelectPeriod: (WrappedPeriod) -> Unit,
     onLaunchStory: () -> Unit,
-    onSavePngCard: () -> Unit,
-    onPlayTopSongs: () -> Unit
+    onSavePngCard: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -121,7 +120,7 @@ fun WrappedScreen(
                         color = EchoColors.TextPrimary
                     )
                     Text(
-                        text = "Play songs in the Library tab to unlock your 2026 Wrapped Story, Listening Age, Top Genres, and Artist Hierarchy.",
+                        text = "Play songs in your regular music player past the minimum threshold to unlock your Wrapped Story and charts.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = EchoColors.TextSecondary
                     )
@@ -137,24 +136,11 @@ fun WrappedScreen(
             }
 
             item {
-                SoundStatusAndPersonaCard(report)
+                PersonaCard(report)
             }
 
             item {
                 StatsGrid(report)
-            }
-
-            if (report.clusteredArtists.isNotEmpty()) {
-                item {
-                    val maxMs = report.clusteredArtists.first().totalListenedMs.coerceAtLeast(1L)
-                    SectionCard(title = "Artists Hierarchy (Listening Hours)") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            report.clusteredArtists.take(7).forEachIndexed { index, artist ->
-                                ClusteredArtistItem(rank = index + 1, artist = artist, maxMs = maxMs)
-                            }
-                        }
-                    }
-                }
             }
 
             if (report.topTracks.isNotEmpty()) {
@@ -163,42 +149,6 @@ fun WrappedScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             report.topTracks.take(5).forEachIndexed { index, track ->
                                 TopTrackItem(rank = index + 1, track = track)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            OutlinedButton(
-                                onClick = onPlayTopSongs,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Play Your Top Songs Playlist")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (report.topGenres.isNotEmpty()) {
-                item {
-                    SectionCard(title = "Top Genres (${report.totalGenresCount} explored)") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            report.topGenres.forEachIndexed { idx, genre ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "#${idx + 1}  ${genre.name}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = EchoColors.TextPrimary
-                                    )
-                                    Text(
-                                        text = FormatUtils.formatDurationHuman(genre.totalMs),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = EchoColors.AccentMint
-                                    )
-                                }
                             }
                         }
                     }
@@ -229,7 +179,7 @@ fun WrappedScreen(
 
             if (report.playerBreakdown.isNotEmpty()) {
                 item {
-                    SectionCard(title = "Sources Tracked") {
+                    SectionCard(title = "Players Monitored") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             report.playerBreakdown.forEach { row ->
                                 val label = remember(row.sourcePackage) {
@@ -256,7 +206,7 @@ fun WrappedScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(78.dp)) }
+            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
@@ -291,12 +241,12 @@ private fun StoryHeroCard(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "${FormatUtils.formatMinutes(report.summary.totalListenedMs)} minutes offline",
+            text = "${FormatUtils.formatMinutes(report.summary.totalListenedMs)} minutes listened",
             style = MaterialTheme.typography.headlineLarge,
             color = EchoColors.TextPrimary
         )
         Text(
-            text = "${report.summary.countedPlays} songs played across ${report.clusteredArtists.size} clustered artists",
+            text = "${report.summary.countedPlays} songs recorded across ${report.activeDaysCount} active days",
             style = MaterialTheme.typography.bodyMedium,
             color = EchoColors.TextSecondary
         )
@@ -311,7 +261,7 @@ private fun StoryHeroCard(
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Play 2026 Story", fontWeight = FontWeight.Bold)
+                Text("Play Story", fontWeight = FontWeight.Bold)
             }
             OutlinedButton(
                 onClick = onSavePngCard,
@@ -326,7 +276,7 @@ private fun StoryHeroCard(
 }
 
 @Composable
-private fun SoundStatusAndPersonaCard(report: WrappedReport) {
+private fun PersonaCard(report: WrappedReport) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -348,7 +298,7 @@ private fun SoundStatusAndPersonaCard(report: WrappedReport) {
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "SOUND STATUS • ${report.soundStatus.title.uppercase()}",
+                text = "LISTENING VIBE • ${report.persona.trait.uppercase()}",
                 style = MaterialTheme.typography.labelMedium,
                 color = EchoColors.AccentViolet,
                 fontWeight = FontWeight.Bold
@@ -359,7 +309,7 @@ private fun SoundStatusAndPersonaCard(report: WrappedReport) {
                 color = EchoColors.TextPrimary
             )
             Text(
-                text = report.soundStatus.subtitle,
+                text = report.persona.subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = EchoColors.TextSecondary
             )
@@ -371,7 +321,7 @@ private fun SoundStatusAndPersonaCard(report: WrappedReport) {
 private fun StatsGrid(report: WrappedReport) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            StatTile("Listening Age", "${report.listeningAge}", EchoColors.AccentViolet, Modifier.weight(1f))
+            StatTile("Songs Played", "${report.summary.countedPlays}", EchoColors.AccentViolet, Modifier.weight(1f))
             StatTile("Full Listens", "${report.fullListenRatePercent}%", EchoColors.AccentGreen, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -382,7 +332,7 @@ private fun StatsGrid(report: WrappedReport) {
 }
 
 @Composable
-private fun StatTile(label: String, value: String, accent: androidx.compose.ui.graphics.Color, modifier: Modifier) {
+private fun StatTile(label: String, value: String, accent: Color, modifier: Modifier) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
@@ -447,58 +397,6 @@ private fun TopTrackItem(rank: Int, track: TopTrackRow) {
                 text = FormatUtils.formatDurationHuman(track.totalListenedMs),
                 style = MaterialTheme.typography.labelMedium,
                 color = EchoColors.TextSecondary
-            )
-        }
-    }
-}
-
-@Composable
-private fun ClusteredArtistItem(rank: Int, artist: ArtistHierarchyNode, maxMs: Long) {
-    val fraction = (artist.totalListenedMs.toFloat() / maxMs.toFloat()).coerceIn(0.08f, 1f)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "#$rank",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (rank <= 3) EchoColors.AccentGreen else EchoColors.TextSecondary,
-                modifier = Modifier.width(30.dp)
-            )
-            ArtistAvatar(
-                customPhotoPath = artist.customPhotoPath,
-                fallbackArtPath = artist.fallbackArtPath,
-                sizeDp = 36
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = artist.displayName,
-                style = MaterialTheme.typography.titleMedium,
-                color = EchoColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "${FormatUtils.formatDurationHuman(artist.totalListenedMs)} • ${artist.playCount}p",
-                style = MaterialTheme.typography.labelMedium,
-                color = EchoColors.TextSecondary
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(7.dp)
-                .clip(RoundedCornerShape(50))
-                .background(EchoColors.SurfaceElevated)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
-                    .background(if (rank == 1) EchoColors.AccentGreen else EchoColors.AccentViolet)
             )
         }
     }

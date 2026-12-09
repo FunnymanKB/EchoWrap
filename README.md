@@ -1,56 +1,30 @@
 # EchoWrap
 
-A **100% offline, zero-polling Android listening tracker & Spotify Wrapped–style recap** built with Kotlin, Jetpack Compose, and Room.
+A **100% offline, zero-polling Android music monitor & Spotify Wrapped–style recap** built with Kotlin, Jetpack Compose, and Room.
 
-Designed to work with **any local music player** (Huawei Music, Poweramp, Musicolet, VLC, Retro Music, etc.) without needing Google Play Services or an internet connection.
-
----
-
-## Why It Doesn't Drain Battery
-
-- **Event-driven `MediaSession` listener:** Uses Android's `NotificationListenerService` + `MediaSessionManager`. No background polling loops, no wake locks, and no per-second timers.
-- **Timestamp math:** Stores monotonic `elapsedRealtime()` timestamps on play/pause/track changes to compute exact active listening duration.
-- **Fast-path app filtering:** Non-music apps (social, video, messaging, browsers) are ignored immediately without decoding album artwork or touching SQLite.
-- **Deduplicated artwork cache:** Cover art is downscaled (512px max) and stored once per album/track as WebP on disk, never duplicated inside Room.
+EchoWrap watches what you listen to in **any** music player (Huawei Music, Poweramp, Musicolet, VLC, Retro Music, etc.) without needing Google Play Services or internet access, and builds your Wrapped stories and stats offline.
 
 ---
 
-## How "Listened" vs. "Skipped" Works
+## Multi-Day Monitoring & Huawei EMUI Survival
 
-When you pause, stop, or switch tracks:
-- **Under 5 seconds:** Ignored (prevents clutter when tapping Next quickly).
-- **5s up to threshold:** Logged as **Skipped** (excluded from Top Songs play counts, tracked for skip stats).
-- **30 seconds OR 50% of the song** *(whichever comes first)*: Counted as **Listened**.
-- **85%+ of the song:** Tagged as a **Full Listen**.
-- **Repeat-One loops:** Detected via playback position resets so looping the same track logs each play accurately.
+- **Event-driven `MediaSession` listener:** Uses Android's `NotificationListenerService` + `MediaSessionManager` with zero polling loops and zero wake locks.
+- **Keep-Alive Monitor + Auto-Rebind:** Includes an optional silent, minimal foreground service (`MonitorKeepAliveService`) plus boot/app-open `requestRebind()` so Huawei EMUI / PowerGenie doesn't kill tracking overnight.
+- **Live Health Indicator:** Activity shows whether the listener is actively connected right now, with a 1-tap **Reconnect Now** button if Android ever unbinds it.
 
-All thresholds and player filters are customizable in **Settings**.
+---
+
+## Threshold-Gated & Pause-Safe Recording
+
+- **Only records once minimum length is crossed:** Songs under `30s` or `50%` (whichever comes first, customizable in Settings) are not added to your log.
+- **Pausing never resets progress:** Pausing freezes accumulated time cleanly; even if a player briefly drops and recreates its `MediaSession` during a pause (up to 15 minutes), EchoWrap resumes from your banked progress and upgrades the same single record to `FULL` (`85%+`).
+- **Automatic watermark cleaner:** Strips download-site suffixes (such as `MassTamilan.com`, `MassTamilan.dev`, `Starmusiq`, etc.) from titles and artist tags before saving.
 
 ---
 
 ## Features
 
-- **Activity Tab:** Live "Now Tracking" banner, Today's summary, and recent play log (`FULL`, `PLAY`, `SKIP`).
-- **Wrapped Tab:** Switch between **This Year**, **This Month**, **Last 30 Days**, and **All Time**. Includes Listening Persona, Top Songs/Artists/Albums, 24-hour Listening Clock, Monthly Minutes, Streaks, and Player Breakdown.
-- **Story Mode:** Interactive full-screen animated Wrapped slides (tap left/right, hold to pause).
-- **Offline PNG Export:** Renders a 1080x1920 Wrapped summary poster straight to `Pictures/EchoWrap`.
-- **Offline JSON Backup:** Export and merge your listening history across devices via local `.json` files.
-
----
-
-## Huawei / EMUI Setup
-
-1. Install the APK built by GitHub Actions (see **Actions -> EchoWrap-APKs**).
-2. Open **EchoWrap** and tap **Enable Notification Access**.
-3. On Huawei devices, open **Settings -> Apps -> App launch -> EchoWrap**, turn **OFF** *Manage automatically*, and enable **Auto-launch**, **Secondary launch**, and **Run in background** so EMUI doesn't unbind the listener when the screen locks.
-
----
-
-## Building from Source
-
-This repo includes a GitHub Actions workflow (`.github/workflows/build-apk.yml`) that runs unit tests and builds both `app-release.apk` (R8-minified) and `app-debug.apk` automatically on every push.
-
-To build locally with Android Studio or Gradle 8.9+ and JDK 17:
-```bash
-gradle testDebugUnitTest assembleRelease
-```
+- **Activity Tab:** Personalized greeting, live Monitor Health pill, Now Monitoring card with threshold progress bar, Today's Offline Pulse, and Recorded Listening Log.
+- **Wrapped Tab:** Switch between **This Year**, **This Month**, **Last 30 Days**, and **All Time**. Interactive 2026-style vertical Story Mode + 1080x1920 thermal PNG poster export to `Pictures/EchoWrap`.
+- **Settings Tab:** Display name, Theme & Color Studio (5 themes + 6 accent colors), 24/7 Keep-Alive toggle, threshold sliders, app filter whitelist, and offline `.json` backup/merge.
+- **100% Air-Gapped Security:** `INTERNET` and `ACCESS_NETWORK_STATE` permissions are stripped at manifest level, `allowBackup` is disabled, and backups are validated locally.

@@ -10,17 +10,13 @@
         android:name="android.permission.ACCESS_NETWORK_STATE"
         tools:node="remove" />
 
-    <!-- Read local audio files for the built-in offline player -->
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
+    <!-- Keep-alive silent monitor & reboot auto-rebind for Huawei EMUI -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Optional: only used to ignore battery optimization when user taps setup -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <!-- Needed on Android 9- for saving PNG Wrapped cards to Pictures -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -60,16 +56,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Built-in offline Media3 player service -->
-        <service
-            android:name=".player.EchoPlayerService"
-            android:exported="true"
-            android:foregroundServiceType="mediaPlayback">
-            <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService" />
-            </intent-filter>
-        </service>
-
         <!-- Event-driven zero-polling MediaSession listener -->
         <service
             android:name=".service.MediaTrackerService"
@@ -83,6 +69,27 @@
                 android:name="android.service.notification.default_filter_types"
                 android:value="conversations|alerting|silent" />
         </service>
+
+        <!-- Optional silent keep-alive foreground monitor so Huawei PowerGenie doesn't kill tracking overnight -->
+        <service
+            android:name=".service.MonitorKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Passive background music listening monitor using MediaSession events without polling" />
+        </service>
+
+        <!-- Rebinds NotificationListenerService & restarts keep-alive monitor after reboot or app update -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

@@ -6,46 +6,41 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer folded echo ribbon loop (left-to-bottom sweep) -->
-    <path
-        android:pathData="M34,34 C24,44 24,64 34,74 C44,84 62,84 72,74"
-        android:strokeWidth="7.5"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
+    <!-- Circular green disc inside adaptive icon safe zone -->
+    <path android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z">
+        <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="26"
-                android:startY="34"
-                android:endX="72"
-                android:endY="74"
-                android:type="linear">
-                <item android:color="#22D3EE" android:offset="0" />
-                <item android:color="#34D399" android:offset="0.55" />
-                <item android:color="#FF4D6D" android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Inner asymmetric echo wave / monogram stroke -->
-    <path
-        android:pathData="M43,40 L69,40 C75,40 78,44 76,50 L62,54 L76,59 C78,64 74,69 67,69 L45,69"
-        android:strokeWidth="6.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:startX="43"
-                android:startY="40"
+                android:startX="32"
+                android:startY="25"
                 android:endX="76"
-                android:endY="69"
+                android:endY="83"
                 android:type="linear">
-                <item android:color="#F8FAFC" android:offset="0" />
-                <item android:color="#A7F3D0" android:offset="1" />
+                <item android:color="#24E268" android:offset="0" />
+                <item android:color="#1DB954" android:offset="0.55" />
+                <item android:color="#159A43" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Core vinyl pulse dot -->
+    <!-- Tilted E-shaped curved soundwaves (spine + 3 arched wave bars) -->
     <path
-        android:fillColor="#FF4D6D"
-        android:pathData="M43,54 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
+        android:pathData="M43,40.5 Q40,53.5 40.5,66.5"
+        android:strokeColor="#0D0F14"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M43,40.5 Q56.5,37.2 69.5,43.2"
+        android:strokeColor="#0D0F14"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M41.3,53.4 Q52.5,50.8 63.2,55.2"
+        android:strokeColor="#0D0F14"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M40.5,66.5 Q54,63.5 67.5,68.2"
+        android:strokeColor="#0D0F14"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round" />
 </vector>

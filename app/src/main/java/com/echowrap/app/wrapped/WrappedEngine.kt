@@ -1,6 +1,5 @@
 package com.echowrap.app.wrapped
 
-import android.net.Uri
 import androidx.compose.runtime.Immutable
 import com.echowrap.app.data.db.PlayEventDao
 import com.echowrap.app.data.db.PlayStatus
@@ -11,7 +10,6 @@ import com.echowrap.app.data.db.TopTrackRow
 import com.echowrap.app.data.db.TrackEventDetailRow
 import com.echowrap.app.data.prefs.TrackerConfig
 import com.echowrap.app.data.repo.TrackingRepository
-import com.echowrap.app.player.LocalSong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
@@ -53,18 +51,14 @@ data class FirstSongHighlight(
     val artPath: String?,
     val dateLabel: String,
     val timeLabel: String,
-    val year: Int,
-    val previewUri: Uri?
+    val year: Int
 )
 
 @Immutable
 data class GenreStat(
     val name: String,
     val totalMs: Long,
-    val trackCount: Int,
-    val previewTitle: String?,
-    val previewArtist: String?,
-    val previewUri: Uri?
+    val trackCount: Int
 )
 
 @Immutable
@@ -81,8 +75,7 @@ data class TopSongInsight(
     val artPath: String?,
     val playCount: Int,
     val totalListenedMs: Long,
-    val narrative: String,
-    val previewUri: Uri?
+    val narrative: String
 )
 
 @Immutable
@@ -99,9 +92,7 @@ data class WrappedReport(
     val soundStatus: SoundStatusInsight,
     val topSongCards: List<TopSongInsight>,
     val topTracks: List<TopTrackRow>,
-    val mostSkipped: List<TopTrackRow>,
     val clusteredArtists: List<ArtistHierarchyNode>,
-    val mergeSuggestions: List<ArtistMergeSuggestion>,
     val topAlbums: List<TopAlbumRow>,
     val playerBreakdown: List<PlayerBreakdownRow>,
     val hourlyMinutes: List<Long>,
@@ -109,22 +100,20 @@ data class WrappedReport(
     val peakDayOfWeek: String,
     val longestStreakDays: Int,
     val activeDaysCount: Int,
-    val skipRatePercent: Int,
     val fullListenRatePercent: Int,
     val topArtistSharePercent: Int,
     val persona: ListeningPersona,
     val monthlyMinutes: List<MonthlyStat>
 ) {
     val isEmpty: Boolean
-        get() = summary.countedPlays == 0 && summary.skippedPlays == 0
+        get() = summary.countedPlays == 0
 }
 
 class WrappedEngine(private val playEventDao: PlayEventDao) {
 
     suspend fun generateReport(
         period: WrappedPeriod,
-        config: TrackerConfig = TrackerConfig(),
-        localSongs: List<LocalSong> = emptyList()
+        config: TrackerConfig = TrackerConfig()
     ): WrappedReport = withContext(Dispatchers.IO) {
         val zone = ZoneId.systemDefault()
         val now = LocalDate.now(zone)
@@ -148,25 +137,15 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             }
         }
 
-        val localByTrackKey = localSongs.associateBy {
-            TrackingRepository.buildTrackKey(it.artist, it.title)
-        }
-        val localByTitle = localSongs.associateBy { it.title.trim().lowercase() }
-
-        fun findPreviewSong(artist: String, title: String): LocalSong? =
-            localByTrackKey[TrackingRepository.buildTrackKey(artist, title)]
-                ?: localByTitle[title.trim().lowercase()]
-
         val summary = playEventDao.getSummaryInRange(startMs, endMs)
         val topTracks = playEventDao.getTopTracksInRange(startMs, endMs, limit = 10)
-        val mostSkipped = playEventDao.getMostSkippedInRange(startMs, endMs, limit = 5)
         val topAlbums = playEventDao.getTopAlbumsInRange(startMs, endMs, limit = 8)
         val players = playEventDao.getPlayerBreakdownInRange(startMs, endMs)
         val timestamps = playEventDao.getPlayTimestampsInRange(startMs, endMs)
         val firstPlayRow = playEventDao.getFirstCountedPlayInRange(startMs, endMs)
         val trackStats = playEventDao.getTrackWrappedStatsInRange(startMs, endMs)
 
-        // Build clustered artist hierarchy ranked by listening hours
+        // Cluster artists strictly from played songs (not unplayed files)
         val contributions = trackStats.map { row ->
             ArtistTrackContribution(
                 trackKey = TrackingRepository.buildTrackKey(row.artist, row.title),
@@ -176,13 +155,12 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
                 artPath = row.artPath
             )
         }
-        val (clusteredArtists, mergeSuggestions) = ArtistClusterEngine.buildHierarchy(
+        val (clusteredArtists, _) = ArtistClusterEngine.buildHierarchy(
             contributions = contributions,
             userAliases = config.artistAliases,
             artistPhotos = config.artistPhotos
         )
 
-        // First song of period
         val firstSong = firstPlayRow?.let { row ->
             val zdt = Instant.ofEpochMilli(row.startedAtMs).atZone(zone)
             val dateFmt = DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())
@@ -193,32 +171,22 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
                 artPath = row.artPath,
                 dateLabel = zdt.format(dateFmt),
                 timeLabel = zdt.format(timeFmt).lowercase(),
-                year = zdt.year,
-                previewUri = findPreviewSong(row.artist, row.title)?.contentUri
+                year = zdt.year
             )
         }
 
-        // Compute Listening Age & Era from track release years (enriched from ID3 or MediaStore)
         var weightedYearSum = 0.0
         var weightedYearWeight = 0.0
-        val genreBuckets = linkedMapOf<String, MutableList<Pair<Long, LocalSong?>>>()
+        val genreBuckets = linkedMapOf<String, MutableList<Long>>()
 
         for (row in trackStats) {
-            val matchedLocal = findPreviewSong(row.artist, row.title)
-            val effectiveYear = if (row.releaseYear in 1920..now.year) {
-                row.releaseYear
-            } else {
-                matchedLocal?.releaseYear?.takeIf { it in 1920..now.year } ?: 0
-            }
-            if (effectiveYear > 0) {
-                weightedYearSum += effectiveYear * row.totalListenedMs.toDouble()
+            if (row.releaseYear in 1920..now.year) {
+                weightedYearSum += row.releaseYear * row.totalListenedMs.toDouble()
                 weightedYearWeight += row.totalListenedMs.toDouble()
             }
-
-            val effectiveGenre = row.genre.ifBlank { matchedLocal?.genre.orEmpty() }.trim()
+            val effectiveGenre = row.genre.trim()
             if (effectiveGenre.isNotEmpty()) {
-                genreBuckets.getOrPut(effectiveGenre) { mutableListOf() }
-                    .add(row.totalListenedMs to matchedLocal)
+                genreBuckets.getOrPut(effectiveGenre) { mutableListOf() }.add(row.totalListenedMs)
             }
         }
 
@@ -237,23 +205,17 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             fallbackAge to "modern offline era"
         }
 
-        val topGenres = genreBuckets.entries.map { (genreName, entries) ->
-            val totalMs = entries.sumOf { it.first }
-            val preview = entries.firstNotNullOfOrNull { it.second }
+        val topGenres = genreBuckets.entries.map { (genreName, list) ->
             GenreStat(
                 name = genreName,
-                totalMs = totalMs,
-                trackCount = entries.size,
-                previewTitle = preview?.title,
-                previewArtist = preview?.artist,
-                previewUri = preview?.contentUri
+                totalMs = list.sum(),
+                trackCount = list.size
             )
         }.sortedByDescending { it.totalMs }
 
-        // Top 3 Song Insights (#3, #2, #1 narratives)
-        val top3Ids = topTracks.take(5).map { it.trackId }
-        val topEventsByTrack = if (top3Ids.isNotEmpty()) {
-            playEventDao.getEventsForTracksInRange(startMs, endMs, top3Ids).groupBy { it.trackId }
+        val top5Ids = topTracks.take(5).map { it.trackId }
+        val topEventsByTrack = if (top5Ids.isNotEmpty()) {
+            playEventDao.getEventsForTracksInRange(startMs, endMs, top5Ids).groupBy { it.trackId }
         } else {
             emptyMap()
         }
@@ -261,7 +223,6 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
         val topSongCards = topTracks.take(5).mapIndexed { idx, track ->
             val rank = idx + 1
             val evList = topEventsByTrack[track.trackId].orEmpty()
-            val narrative = buildSongNarrative(rank, track, evList, zone)
             TopSongInsight(
                 rank = rank,
                 title = track.title,
@@ -269,12 +230,10 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
                 artPath = track.artPath,
                 playCount = track.playCount,
                 totalListenedMs = track.totalListenedMs,
-                narrative = narrative,
-                previewUri = findPreviewSong(track.artist, track.title)?.contentUri
+                narrative = buildSongNarrative(rank, track, evList, zone)
             )
         }
 
-        // Hourly, Day of week, Monthly, Streaks
         val hourlyMs = LongArray(24)
         val dayOfWeekMs = LongArray(7)
         val activeDates = HashSet<LocalDate>()
@@ -303,9 +262,9 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             .getDisplayName(TextStyle.FULL, Locale.getDefault())
         val longestStreak = computeLongestStreak(activeDates)
 
-        val totalEvents = summary.countedPlays + summary.skippedPlays
-        val skipRatePercent = if (totalEvents > 0) ((summary.skippedPlays * 100.0) / totalEvents).toInt() else 0
-        val fullListenRatePercent = if (summary.countedPlays > 0) ((summary.fullPlays * 100.0) / summary.countedPlays).toInt() else 0
+        val fullListenRatePercent = if (summary.countedPlays > 0) {
+            ((summary.fullPlays * 100.0) / summary.countedPlays).toInt()
+        } else 0
 
         val totalArtistMs = clusteredArtists.sumOf { it.totalListenedMs }.coerceAtLeast(1L)
         val topArtistMs = clusteredArtists.firstOrNull()?.totalListenedMs ?: 0L
@@ -322,7 +281,6 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             summary = summary,
             topTracks = topTracks,
             peakHour = peakHour,
-            skipRatePercent = skipRatePercent,
             fullListenRatePercent = fullListenRatePercent,
             topArtistSharePercent = topArtistSharePercent,
             uniqueClusteredArtists = clusteredArtists.size
@@ -351,9 +309,7 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             soundStatus = soundStatus,
             topSongCards = topSongCards,
             topTracks = topTracks,
-            mostSkipped = mostSkipped,
             clusteredArtists = clusteredArtists,
-            mergeSuggestions = mergeSuggestions,
             topAlbums = topAlbums,
             playerBreakdown = players,
             hourlyMinutes = hourlyMinutes,
@@ -361,7 +317,6 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             peakDayOfWeek = peakDayOfWeek,
             longestStreakDays = longestStreak,
             activeDaysCount = activeDates.size,
-            skipRatePercent = skipRatePercent,
             fullListenRatePercent = fullListenRatePercent,
             topArtistSharePercent = topArtistSharePercent,
             persona = persona,
@@ -375,9 +330,7 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
         events: List<TrackEventDetailRow>,
         zone: ZoneId
     ): String {
-        if (events.isEmpty()) {
-            return "Played ${track.playCount} times."
-        }
+        if (events.isEmpty()) return "Played ${track.playCount} times."
         val firstMonth = Instant.ofEpochMilli(events.first().startedAtMs)
             .atZone(zone)
             .month
@@ -441,19 +394,19 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
         return when {
             artists.isNotEmpty() && artists[0].playCount >= 10 -> SoundStatusInsight(
                 title = "Devoted",
-                subtitle = "${artists[0].displayName} had your full loyalty this period — pure chemistry from the first track."
+                subtitle = "${artists[0].displayName} had your full loyalty — pure chemistry from the first track."
             )
             genreCount >= 6 -> SoundStatusInsight(
                 title = "Open Relationship",
-                subtitle = "You roamed across $genreCount genres without ever settling down in one corner."
+                subtitle = "You roamed across $genreCount genres without settling down in one corner."
             )
             peakHour >= 22 || peakHour <= 4 -> SoundStatusInsight(
                 title = "Late Night Situationship",
-                subtitle = "Once midnight hits, your offline playlists come out to keep you company."
+                subtitle = "Once midnight hits, your favorite tracks come out to keep you company."
             )
             else -> SoundStatusInsight(
                 title = "Steady Rhythm",
-                subtitle = "$fullListenRatePercent% full listens — you and your local library stayed locked in."
+                subtitle = "$fullListenRatePercent% full listens — you and your music stayed locked in."
             )
         }
     }
@@ -478,7 +431,6 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
         summary: RangeSummaryRow,
         topTracks: List<TopTrackRow>,
         peakHour: Int,
-        skipRatePercent: Int,
         fullListenRatePercent: Int,
         topArtistSharePercent: Int,
         uniqueClusteredArtists: Int
@@ -487,7 +439,7 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
         return when {
             summary.countedPlays < 5 -> ListeningPersona(
                 title = "The Opening Note",
-                subtitle = "Your offline story is just beginning. Keep listening and watch your profile evolve.",
+                subtitle = "Your story is just beginning. Keep listening and watch your profile evolve.",
                 trait = "Fresh Start"
             )
             peakHour >= 22 || peakHour <= 4 -> ListeningPersona(
@@ -495,7 +447,7 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
                 subtitle = "Your speakers come alive after dark when the rest of the world goes quiet.",
                 trait = "Late-Night Listener"
             )
-            fullListenRatePercent >= 78 && skipRatePercent <= 12 -> ListeningPersona(
+            fullListenRatePercent >= 78 -> ListeningPersona(
                 title = "The Zero-Skip Purist",
                 subtitle = "You don't rush songs — you stay from the first beat to the final fade-out.",
                 trait = "$fullListenRatePercent% Full Listens"
@@ -507,7 +459,7 @@ class WrappedEngine(private val playEventDao: PlayEventDao) {
             )
             uniqueClusteredArtists >= 20 && topArtistSharePercent <= 18 -> ListeningPersona(
                 title = "The Crate Digger",
-                subtitle = "You roam widely across your local library instead of staying in one lane.",
+                subtitle = "You roam widely across your music instead of staying in one lane.",
                 trait = "$uniqueClusteredArtists Artists Explored"
             )
             peakHour in 5..10 -> ListeningPersona(
